@@ -1,4 +1,4 @@
-# The three app services share one image; `command` picks the binary.
+# The app services share one image; `command` picks the binary.
 x-app: &app
   build: .
   image: payment-processing-platform:dev
@@ -83,6 +83,39 @@ services:
       WORKER_BACKOFF_MAX: ${WORKER_BACKOFF_MAX:-30s}
       PROVIDER_LATENCY: ${PROVIDER_LATENCY:-0s}
     depends_on: *worker-deps
+
+  webhook-dispatcher:
+    <<: *app
+    command: ["webhook-dispatcher"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}?sslmode=disable
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
+      WEBHOOK_POLL_INTERVAL: ${WEBHOOK_POLL_INTERVAL:-500ms}
+      WEBHOOK_BATCH_SIZE: ${WEBHOOK_BATCH_SIZE:-10}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-8}
+      WEBHOOK_TIMEOUT: ${WEBHOOK_TIMEOUT:-5s}
+      WEBHOOK_BACKOFF_BASE: ${WEBHOOK_BACKOFF_BASE:-2s}
+      WEBHOOK_BACKOFF_MAX: ${WEBHOOK_BACKOFF_MAX:-1m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Dev-only stand-in for the client's server: verifies the signature, logs each
+  # delivery and fails the first WEBHOOK_RECEIVER_FAIL_FIRST requests per event.
+  webhook-receiver:
+    <<: *app
+    command: ["webhook-receiver"]
+    environment:
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
+      WEBHOOK_RECEIVER_FAIL_FIRST: ${WEBHOOK_RECEIVER_FAIL_FIRST:-0}
+      WEBHOOK_TOLERANCE: ${WEBHOOK_TOLERANCE:-5m}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   api:
     <<: *app
