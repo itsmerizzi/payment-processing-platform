@@ -41,9 +41,33 @@ func (r *Repo) Get(_ context.Context, id string) (*domain.Payment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p, ok := r.byID[id]; ok {
-		return p, nil
+		cp := *p // a copy, like a database read: callers must not mutate stored state
+		return &cp, nil
 	}
 	return nil, application.ErrNotFound
+}
+
+func (r *Repo) UpdateStatus(_ context.Context, p *domain.Payment, from domain.Status) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.byID[p.ID]
+	if !ok || stored.Status != from {
+		return false, nil
+	}
+	stored.Status, stored.UpdatedAt = p.Status, p.UpdatedAt
+	return true, nil
+}
+
+// Provider returns Result, or Err when set, and counts the calls.
+type Provider struct {
+	Result application.ProviderResult
+	Err    error
+	Calls  int
+}
+
+func (f *Provider) Charge(context.Context, *domain.Payment) (application.ProviderResult, error) {
+	f.Calls++
+	return f.Result, f.Err
 }
 
 // Len is the number of stored payments.

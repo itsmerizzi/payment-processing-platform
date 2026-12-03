@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -35,8 +36,16 @@ func scan(row pgx.Row, extra ...any) (*domain.Payment, error) {
 
 // CreateIdempotent relies on the UNIQUE constraint on idempotency_key: concurrent
 // inserts with the same key serialize in the database and only one inserts a row.
+// The payment.created outbox event is written in the same transaction, and only
+// when this call created the payment.
 func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, key, requestHash string) (*domain.Payment, string, bool, error) {
-	tag, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO payments (id, idempotency_key, request_hash, amount_cents, currency, status, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (idempotency_key) DO NOTHING`,
@@ -45,15 +54,35 @@ func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, ke
 		return nil, "", false, err
 	}
 	if tag.RowsAffected() == 1 {
+		payload, err := json.Marshal(application.PaymentEvent{PaymentID: p.ID})
+		if err != nil {
+			return nil, "", false, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO outbox (aggregate_id, event_type, payload, created_at)
+			VALUES ($1, $2, $3, $4)`,
+			p.ID, application.EventPaymentCreated, payload, p.CreatedAt); err != nil {
+			return nil, "", false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, "", false, err
+		}
 		return p, requestHash, true, nil
 	}
 	var storedHash string
-	stored, err := scan(r.pool.QueryRow(ctx,
+	stored, err := scan(tx.QueryRow(ctx,
 		`SELECT `+selectCols+`, request_hash FROM payments WHERE idempotency_key = $1`, key), &storedHash)
 	if err != nil {
 		return nil, "", false, err
 	}
 	return stored, storedHash, false, nil
+}
+
+func (r *Repository) UpdateStatus(ctx context.Context, p *domain.Payment, from domain.Status) (bool, error) {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE payments SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`,
+		string(p.Status), p.UpdatedAt, p.ID, string(from))
+	return tag.RowsAffected() == 1, err
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (*domain.Payment, error) {
