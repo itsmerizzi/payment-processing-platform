@@ -39,8 +39,8 @@ tidy:
 SQS_URL ?= http://localhost:$(or $(SQS_PORT),9324)/000000000000/payments-dlq
 dlq:
 	@echo "payments-dlq:"
-	@curl -s "$(SQS_URL)?Action=GetQueueAttributes&AttributeName.1=All" | grep -oE "<Name>ApproximateNumberOfMessages(NotVisible)?</Name><Value>[0-9]+" | sed -E 's/<Name>(.*)<\/Name><Value>/  \1 = /'
-	@curl -s "$(SQS_URL)?Action=ReceiveMessage&MaxNumberOfMessages=10&VisibilityTimeout=0&MessageAttributeName.1=All" | grep -oE "<Body>[^<]*</Body>|<Name>dlq_reason</Name><Value><StringValue>[^<]*" | sed -E 's/<Body>(.*)<\/Body>/  body:   \1/; s/<Name>dlq_reason.*<StringValue>/  reason: /'
+	@curl -s "$(SQS_URL)?Action=GetQueueAttributes&AttributeName.1=All" | tr -d '\n' | grep -oE "<Name>ApproximateNumberOfMessages(NotVisible)?</Name>[[:space:]]*<Value>[0-9]+" | sed -E 's/<Name>(.*)<\/Name>[[:space:]]*<Value>/  \1 = /'
+	@curl -s "$(SQS_URL)?Action=ReceiveMessage&MaxNumberOfMessages=10&VisibilityTimeout=0&MessageAttributeName.1=All" | tr -d '\n' | grep -oE "<Body>[^<]*</Body>|<Name>dlq_reason</Name>[[:space:]]*<Value>[[:space:]]*<DataType>String</DataType>[[:space:]]*<StringValue>[^<]*" | sed -E 's/<Body>(.*)<\/Body>/  body:   \1/; s/<Name>dlq_reason.*<StringValue>/  reason: /'
 
 up:
 	docker compose up -d --build --wait

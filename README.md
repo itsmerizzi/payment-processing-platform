@@ -4,7 +4,7 @@
 
 Plataforma **simulada** de processamento de pagamentos em Go (API, workers, PostgreSQL, SQS, Outbox, webhooks), construída por etapas para estudo. O plano completo está em [`docs/plano.md`](docs/plano.md); decisões em [`docs/decisions`](docs/decisions).
 
-Estado atual: etapa 3 — Outbox transacional, fila (ElasticMQ/SQS) e Payment Worker.
+Estado atual: etapa 4 — retentativas com backoff exponencial, DLQ e CI (sobre o Outbox, a fila e o Payment Worker da etapa 3).
 
 ## Requisitos
 
@@ -14,9 +14,11 @@ Apenas Docker (com Compose) e `make`. Go não precisa estar instalado: tudo roda
 
 ```sh
 make test              # testes unitários em container
-make test-integration  # testes do repositório e do outbox contra o Postgres do compose
-make fmt               # gofmt
+make test-integration  # testes do repositório, do outbox e da fila contra Postgres e ElasticMQ do compose
+make fmt               # gofmt (reescreve os arquivos)
+make fmt-check         # falha se o gofmt mudaria algo (usado na CI)
 make vet               # go vet
+make dlq               # quantas mensagens há na DLQ e o que são
 make up                # constrói e sobe Postgres, migrations, ElasticMQ, API, outbox e worker
 make down              # derruba tudo (o volume com os dados é mantido)
 ```
@@ -92,7 +94,29 @@ curl -s localhost:8080/payments/<id>                 # poucos segundos depois: A
 docker compose logs -f outbox worker                 # publicação e processamento
 ```
 
-Com `amount` `1051` o resultado é `DECLINED`. Com `1052` o worker falha e tenta de novo a cada 5 s (visibility timeout da fila local); em torno de 25 s o pagamento fica `FAILED`.
+Com `amount` `1051` o resultado é `DECLINED`. Com `1052` o worker falha, tenta de novo com atrasos crescentes (veja `retry_in` nos logs) e, na 5ª tentativa (`WORKER_MAX_ATTEMPTS`), o pagamento fica `FAILED` (~15 s com os padrões).
+
+### Retentativas e DLQ
+
+- **Falha transitória:** a mensagem não é apagada e o worker aplica `ChangeMessageVisibility` com atraso `base * 2^(tentativa-1)`, limitado por `WORKER_BACKOFF_MAX` e com jitter.
+- **Tentativas esgotadas** (falha do provedor): pagamento `FAILED` e mensagem apagada. É um resultado, não vai para a DLQ.
+- **Mensagem impossível** (malformada, pagamento inexistente): vai direto para `payments-dlq` com o motivo (`dlq_reason`) e é apagada da fila principal.
+- **Erro inesperado repetido ou worker caindo:** a redrive policy da fila `payments` (`maxReceiveCount = 10`) move a mensagem para a DLQ.
+- `WORKER_MAX_ATTEMPTS` precisa ser menor que `maxReceiveCount`; o worker confere na partida e não sobe se não for. Detalhes no [ADR 0004](docs/decisions/0004-retentativas-e-dlq.md).
+- **Outbox publisher:** com a fila fora do ar, os eventos continuam pendentes no Postgres e o processo tenta de novo com backoff (`OUTBOX_BACKOFF_BASE/MAX`).
+
+```sh
+# Enviar lixo direto para a fila e ver na DLQ
+docker run --rm --network payment-processing-platform_default \
+  -e AWS_REGION=us-east-1 -e AWS_ACCESS_KEY_ID=dev -e AWS_SECRET_ACCESS_KEY=dev amazon/aws-cli \
+  --endpoint-url http://elasticmq:9324 sqs send-message \
+  --queue-url http://elasticmq:9324/000000000000/payments --message-body 'lixo'
+make dlq
+```
+
+## CI
+
+O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e pushes na `main`, com os mesmos alvos do Makefile: `make fmt-check` e `make vet`, `make test` e `make test-integration` (Postgres e ElasticMQ via compose).
 
 ### Configuração (variáveis de ambiente)
 
@@ -103,7 +127,10 @@ Com `amount` `1051` o resultado é `DECLINED`. Com `1052` o worker falha e tenta
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | outbox, worker | `us-east-1`, `dev`, `dev` (credenciais falsas de dev) |
 | `OUTBOX_POLL_INTERVAL` | outbox | `1s` |
 | `OUTBOX_BATCH_SIZE` | outbox | `10` |
-| `WORKER_MAX_ATTEMPTS` | worker | `5` |
+| `OUTBOX_BACKOFF_BASE`, `OUTBOX_BACKOFF_MAX` | outbox | `1s`, `30s` |
+| `SQS_DLQ_NAME` | worker | `payments-dlq` |
+| `WORKER_MAX_ATTEMPTS` | worker | `5` (deve ser menor que o `maxReceiveCount` da fila) |
+| `WORKER_BACKOFF_BASE`, `WORKER_BACKOFF_MAX` | worker | `1s`, `30s` |
 | `PROVIDER_LATENCY` | worker | `0s` (ex.: `500ms`) |
 
-O ElasticMQ fica em `localhost:9324` (`SQS_PORT` muda a porta); a fila é criada por [`deployments/elasticmq/elasticmq.conf`](deployments/elasticmq/elasticmq.conf). Fora do escopo desta etapa: DLQ, backoff exponencial configurável e webhooks.
+O ElasticMQ fica em `localhost:9324` (`SQS_PORT` muda a porta); as filas `payments` e `payments-dlq` (e a redrive policy) são criadas por [`deployments/elasticmq/elasticmq.conf`](deployments/elasticmq/elasticmq.conf). Fora do escopo: webhooks (próxima etapa).
