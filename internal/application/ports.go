@@ -22,6 +22,61 @@ type PaymentRepository interface {
 	CreateIdempotent(ctx context.Context, p *domain.Payment, key, requestHash string) (stored *domain.Payment, storedHash string, created bool, err error)
 	// Get returns ErrNotFound when the payment does not exist.
 	Get(ctx context.Context, id string) (*domain.Payment, error)
+	// UpdateStatus persists p's status and UpdatedAt only if the stored status
+	// is still `from` (compare-and-set). It returns false when another writer
+	// got there first, and then nothing is changed.
+	UpdateStatus(ctx context.Context, p *domain.Payment, from domain.Status) (bool, error)
+}
+
+// OutboxEvent is a domain event recorded in the same transaction as the change
+// that caused it.
+type OutboxEvent struct {
+	ID          string
+	AggregateID string
+	Type        string
+	Payload     []byte
+}
+
+type OutboxStore interface {
+	// PublishPending hands up to limit pending events to publish, in order, and
+	// marks as published the ones for which publish returned nil. It stops at the
+	// first error. Concurrent callers never receive the same event. Delivery is
+	// at-least-once: a crash between publish and the mark resends the event.
+	PublishPending(ctx context.Context, limit int, publish func(context.Context, OutboxEvent) error) (int, error)
+}
+
+type EventPublisher interface {
+	Publish(ctx context.Context, ev OutboxEvent) error
+}
+
+// Message is one delivery from the queue. ReceiveCount is how many times the
+// queue has delivered it (1 on the first delivery).
+type Message struct {
+	Body         []byte
+	ReceiveCount int
+}
+
+var (
+	// ErrProviderTransient is a technical failure that may succeed on retry.
+	ErrProviderTransient = errors.New("provider transient failure")
+	// ErrUnprocessable marks a message that can never succeed (malformed or for
+	// an unknown payment); retrying it would be pointless.
+	ErrUnprocessable = errors.New("unprocessable message")
+	// ErrConcurrentUpdate means another worker changed the payment first.
+	ErrConcurrentUpdate = errors.New("payment changed by another worker")
+)
+
+type ProviderResult string
+
+const (
+	ProviderApproved ProviderResult = "APPROVED"
+	ProviderDeclined ProviderResult = "DECLINED"
+)
+
+type PaymentProvider interface {
+	// Charge returns a business decision, or an error wrapping
+	// ErrProviderTransient for a retryable technical failure.
+	Charge(ctx context.Context, p *domain.Payment) (ProviderResult, error)
 }
 
 type IDGenerator interface {

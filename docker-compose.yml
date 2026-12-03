@@ -1,3 +1,25 @@
+# The three app services share one image; `command` picks the binary.
+x-app: &app
+  build: .
+  image: payment-processing-platform:dev
+
+# Fake credentials: ElasticMQ ignores them, the AWS SDK just needs some.
+x-app-env: &app-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}?sslmode=disable
+  SQS_ENDPOINT: http://elasticmq:9324
+  SQS_QUEUE_NAME: payments
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: dev
+  AWS_SECRET_ACCESS_KEY: dev
+
+x-worker-deps: &worker-deps
+  postgres:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+  elasticmq:
+    condition: service_healthy
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -27,8 +49,38 @@ services:
       postgres:
         condition: service_healthy
 
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.11
+    volumes:
+      - ./deployments/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro
+    ports:
+      - "127.0.0.1:${SQS_PORT:-9324}:9324"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9324/?Action=ListQueues"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  outbox:
+    <<: *app
+    command: ["outbox"]
+    environment:
+      <<: *app-env
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-1s}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-10}
+    depends_on: *worker-deps
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-5}
+      PROVIDER_LATENCY: ${PROVIDER_LATENCY:-0s}
+    depends_on: *worker-deps
+
   api:
-    build: .
+    <<: *app
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}?sslmode=disable
       HTTP_ADDR: ":8080"

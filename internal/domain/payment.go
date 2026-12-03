@@ -25,6 +25,11 @@ var (
 	ErrInvalidTransition = errors.New("invalid status transition")
 )
 
+// IsFinal reports whether no further transition is possible.
+func (s Status) IsFinal() bool {
+	return s == StatusApproved || s == StatusDeclined || s == StatusFailed
+}
+
 // Payment is the aggregate root. AmountCents is in minor units.
 type Payment struct {
 	ID          string
