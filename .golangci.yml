@@ -1,0 +1,14 @@
+version: "2"
+
+run:
+  build-tags: [integration, e2e]
+
+linters:
+  # Defaults (errcheck, govet, ineffassign, staticcheck, unused) plus a few that
+  # catch real bugs in this kind of service.
+  enable:
+    - bodyclose
+    - errorlint
+    - misspell
+  exclusions:
+    presets: [std-error-handling]
