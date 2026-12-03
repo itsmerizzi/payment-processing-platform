@@ -24,12 +24,13 @@ type PaymentEvent struct {
 type ProcessPayment struct {
 	repo        PaymentRepository
 	provider    PaymentProvider
+	ids         IDGenerator
 	clock       Clock
 	maxAttempts int
 }
 
-func NewProcessPayment(repo PaymentRepository, provider PaymentProvider, clock Clock, maxAttempts int) *ProcessPayment {
-	return &ProcessPayment{repo: repo, provider: provider, clock: clock, maxAttempts: maxAttempts}
+func NewProcessPayment(repo PaymentRepository, provider PaymentProvider, ids IDGenerator, clock Clock, maxAttempts int) *ProcessPayment {
+	return &ProcessPayment{repo: repo, provider: provider, ids: ids, clock: clock, maxAttempts: maxAttempts}
 }
 
 func (uc *ProcessPayment) Execute(ctx context.Context, msg Message) error {
@@ -80,7 +81,15 @@ func (uc *ProcessPayment) finish(ctx context.Context, p *domain.Payment, transit
 	if err := transition(uc.clock.Now()); err != nil {
 		return err
 	}
+	id, err := uc.ids.NewID()
+	if err != nil {
+		return err
+	}
+	delivery, err := newWebhookDelivery(id, p, uc.clock.Now())
+	if err != nil {
+		return err
+	}
 	// ok=false means another worker already finished it: nothing left to do.
-	_, err := uc.repo.UpdateStatus(ctx, p, domain.StatusProcessing)
+	_, err = uc.repo.Finalize(ctx, p, domain.StatusProcessing, delivery)
 	return err
 }

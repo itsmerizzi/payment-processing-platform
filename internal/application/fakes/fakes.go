@@ -20,6 +20,8 @@ type Repo struct {
 	mu    sync.Mutex
 	byKey map[string]entry
 	byID  map[string]*domain.Payment
+
+	Deliveries []application.WebhookDelivery // recorded by Finalize
 }
 
 func NewRepo() *Repo {
@@ -56,6 +58,76 @@ func (r *Repo) UpdateStatus(_ context.Context, p *domain.Payment, from domain.St
 	}
 	stored.Status, stored.UpdatedAt = p.Status, p.UpdatedAt
 	return true, nil
+}
+
+// Finalize is UpdateStatus plus recording the delivery, keyed like the table's
+// unique constraint (payment, type).
+func (r *Repo) Finalize(ctx context.Context, p *domain.Payment, from domain.Status, d *application.WebhookDelivery) (bool, error) {
+	ok, err := r.UpdateStatus(ctx, p, from)
+	if err != nil || !ok || d == nil {
+		return ok, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.Deliveries {
+		if e.PaymentID == d.PaymentID && e.Type == d.Type {
+			return true, nil
+		}
+	}
+	r.Deliveries = append(r.Deliveries, *d)
+	return true, nil
+}
+
+// WebhookStore keeps deliveries in memory and applies results like the
+// database store does.
+type WebhookStore struct {
+	Deliveries []application.WebhookDelivery
+	Status     []string // parallel to Deliveries
+	Results    []application.WebhookResult
+}
+
+func NewWebhookStore(ds ...application.WebhookDelivery) *WebhookStore {
+	s := &WebhookStore{Deliveries: ds, Status: make([]string, len(ds)), Results: make([]application.WebhookResult, len(ds))}
+	for i := range s.Status {
+		s.Status[i] = application.WebhookPending
+	}
+	return s
+}
+
+func (s *WebhookStore) ProcessDue(ctx context.Context, now time.Time, limit int, handle func(context.Context, application.WebhookDelivery) application.WebhookResult) (int, error) {
+	n := 0
+	for i, d := range s.Deliveries {
+		if n == limit {
+			break
+		}
+		if s.Status[i] != application.WebhookPending || d.NextAttemptAt.After(now) {
+			continue
+		}
+		res := handle(ctx, d)
+		s.Status[i], s.Results[i] = res.Status, res
+		s.Deliveries[i].Attempts++
+		if res.Status == application.WebhookPending {
+			s.Deliveries[i].NextAttemptAt = res.NextAttemptAt
+		}
+		n++
+	}
+	return n, nil
+}
+
+// WebhookSender answers with Statuses in order (the last one repeats) and
+// records the deliveries it was given.
+type WebhookSender struct {
+	Statuses []int
+	Err      error
+	Sent     []application.WebhookDelivery
+}
+
+func (s *WebhookSender) Send(_ context.Context, d application.WebhookDelivery) (int, error) {
+	s.Sent = append(s.Sent, d)
+	if s.Err != nil {
+		return 0, s.Err
+	}
+	return s.Statuses[min(len(s.Sent), len(s.Statuses))-1], nil
 }
 
 // Provider returns Result, or Err when set, and counts the calls.

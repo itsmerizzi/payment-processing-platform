@@ -15,6 +15,7 @@ type CreatePaymentInput struct {
 	IdempotencyKey string
 	AmountCents    int64
 	Currency       string
+	CallbackURL    string // optional
 }
 
 type CreatePayment struct {
@@ -37,12 +38,18 @@ func (uc *CreatePayment) Execute(ctx context.Context, in CreatePaymentInput) (*d
 	if err != nil {
 		return nil, false, fmt.Errorf("generate id: %w", err)
 	}
-	p, err := domain.NewPayment(id, in.AmountCents, in.Currency, uc.clock.Now())
+	p, err := domain.NewPayment(id, in.AmountCents, in.Currency, in.CallbackURL, uc.clock.Now())
 	if err != nil {
 		return nil, false, err
 	}
 	// Hash the normalized values so "brl" and "BRL" count as the same request.
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%s", p.AmountCents, p.Currency)))
+	// Without a callback_url the input is the pre-webhook one, so keys stored
+	// before that field existed still match their replays.
+	input := fmt.Sprintf("%d|%s", p.AmountCents, p.Currency)
+	if p.CallbackURL != "" {
+		input += "|" + p.CallbackURL
+	}
+	sum := sha256.Sum256([]byte(input))
 	hash := hex.EncodeToString(sum[:])
 
 	stored, storedHash, created, err := uc.repo.CreateIdempotent(ctx, p, in.IdempotencyKey, hash)

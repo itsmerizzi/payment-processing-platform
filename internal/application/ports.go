@@ -26,6 +26,11 @@ type PaymentRepository interface {
 	// is still `from` (compare-and-set). It returns false when another writer
 	// got there first, and then nothing is changed.
 	UpdateStatus(ctx context.Context, p *domain.Payment, from domain.Status) (bool, error)
+	// Finalize is UpdateStatus for a final state that also records delivery (when
+	// not nil) in the same transaction, so a final payment never lacks its
+	// webhook. The delivery is ignored if one for the same payment and type
+	// already exists, and not written at all when the compare-and-set fails.
+	Finalize(ctx context.Context, p *domain.Payment, from domain.Status, delivery *WebhookDelivery) (bool, error)
 }
 
 // OutboxEvent is a domain event recorded in the same transaction as the change

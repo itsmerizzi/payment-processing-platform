@@ -37,7 +37,7 @@ func newPayment(t *testing.T) *domain.Payment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := domain.NewPayment(id.String(), 1500, "BRL", time.Now().UTC())
+	p, err := domain.NewPayment(id.String(), 1500, "BRL", "", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
