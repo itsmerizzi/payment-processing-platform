@@ -50,17 +50,30 @@ type EventPublisher interface {
 }
 
 // Message is one delivery from the queue. ReceiveCount is how many times the
-// queue has delivered it (1 on the first delivery).
+// queue has delivered it (1 on the first delivery). Handle is the queue's opaque
+// receipt handle for this delivery.
 type Message struct {
 	Body         []byte
 	ReceiveCount int
+	Handle       string
+}
+
+// WorkQueue is what the consumer needs to settle a delivered message.
+type WorkQueue interface {
+	Delete(ctx context.Context, m Message) error
+	// ChangeVisibility makes the message invisible for d from now, i.e. it is
+	// redelivered after d.
+	ChangeVisibility(ctx context.Context, m Message, d time.Duration) error
+	// DeadLetter copies the message to the dead-letter queue, tagged with reason.
+	// It does not delete the original.
+	DeadLetter(ctx context.Context, m Message, reason string) error
 }
 
 var (
 	// ErrProviderTransient is a technical failure that may succeed on retry.
 	ErrProviderTransient = errors.New("provider transient failure")
 	// ErrUnprocessable marks a message that can never succeed (malformed or for
-	// an unknown payment); retrying it would be pointless.
+	// an unknown payment); retrying it would be pointless, so it goes to the DLQ.
 	ErrUnprocessable = errors.New("unprocessable message")
 	// ErrConcurrentUpdate means another worker changed the payment first.
 	ErrConcurrentUpdate = errors.New("payment changed by another worker")

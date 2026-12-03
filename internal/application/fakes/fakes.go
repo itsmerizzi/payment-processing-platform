@@ -70,6 +70,29 @@ func (f *Provider) Charge(context.Context, *domain.Payment) (application.Provide
 	return f.Result, f.Err
 }
 
+// Queue records how messages were settled.
+type Queue struct {
+	Deleted      int
+	Visibility   []time.Duration
+	DeadLettered []string // reasons
+	DLQErr       error
+}
+
+func (q *Queue) Delete(context.Context, application.Message) error { q.Deleted++; return nil }
+
+func (q *Queue) ChangeVisibility(_ context.Context, _ application.Message, d time.Duration) error {
+	q.Visibility = append(q.Visibility, d)
+	return nil
+}
+
+func (q *Queue) DeadLetter(_ context.Context, _ application.Message, reason string) error {
+	if q.DLQErr != nil {
+		return q.DLQErr
+	}
+	q.DeadLettered = append(q.DeadLettered, reason)
+	return nil
+}
+
 // Len is the number of stored payments.
 func (r *Repo) Len() int {
 	r.mu.Lock()
