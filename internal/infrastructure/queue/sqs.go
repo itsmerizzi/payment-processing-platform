@@ -45,6 +45,15 @@ func New(ctx context.Context, endpoint, queueName string) (*SQS, error) {
 	return &SQS{client: client, url: aws.ToString(out.QueueUrl)}, nil
 }
 
+// Ping checks that the queue answers; it backs the readiness probe.
+func (q *SQS) Ping(ctx context.Context) error {
+	_, err := q.client.GetQueueAttributes(ctx, &sqs.GetQueueAttributesInput{
+		QueueUrl:       aws.String(q.url),
+		AttributeNames: []types.QueueAttributeName{types.QueueAttributeNameQueueArn},
+	})
+	return err
+}
+
 // Publish implements application.EventPublisher.
 func (q *SQS) Publish(ctx context.Context, ev application.OutboxEvent) error {
 	_, err := q.client.SendMessage(ctx, &sqs.SendMessageInput{

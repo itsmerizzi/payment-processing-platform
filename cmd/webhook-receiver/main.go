@@ -18,12 +18,14 @@ import (
 	"time"
 
 	"payment-processing-platform/internal/config"
+	"payment-processing-platform/internal/infrastructure/observability"
 	"payment-processing-platform/internal/infrastructure/webhook"
 )
 
 func main() {
+	observability.SetupLogger("webhook-receiver")
 	if err := run(); err != nil {
-		slog.Error("webhook receiver stopped", "err", err)
+		slog.Error("webhook receiver stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -47,6 +49,7 @@ func run() error {
 	r := &receiver{secret: secret, tolerance: tolerance, failFirst: failFirst, seen: map[string]*event{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhooks", r.handle)
+	mux.HandleFunc("GET /events", r.events)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	srv := &http.Server{Addr: config.String("HTTP_ADDR", ":9000"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 
@@ -66,8 +69,28 @@ func run() error {
 }
 
 type event struct {
-	requests int
-	accepted bool
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	PaymentID string `json:"payment_id"`
+	Status    string `json:"status"`
+	Requests  int    `json:"requests"`
+	accepted  bool
+}
+
+// events lists the accepted events of a payment (?payment_id=), so the end-to-end
+// test can check what the client received.
+func (rc *receiver) events(w http.ResponseWriter, req *http.Request) {
+	pid := req.URL.Query().Get("payment_id")
+	rc.mu.Lock()
+	out := []event{}
+	for _, e := range rc.seen {
+		if e.accepted && (pid == "" || e.PaymentID == pid) {
+			out = append(out, *e)
+		}
+	}
+	rc.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 type receiver struct {
@@ -93,23 +116,27 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 	}
 	var ev struct {
 		Type string `json:"type"`
+		Data struct {
+			PaymentID string `json:"payment_id"`
+			Status    string `json:"status"`
+		} `json:"data"`
 	}
 	_ = json.Unmarshal(body, &ev)
 
 	rc.mu.Lock()
 	e := rc.seen[id]
 	if e == nil {
-		e = &event{}
+		e = &event{ID: id, Type: ev.Type, PaymentID: ev.Data.PaymentID, Status: ev.Data.Status}
 		rc.seen[id] = e
 	}
-	e.requests++
-	attempt, duplicate, fail := e.requests, e.accepted, e.requests <= rc.failFirst && !e.accepted
+	e.Requests++
+	attempt, duplicate, fail := e.Requests, e.accepted, e.Requests <= rc.failFirst && !e.accepted
 	if !fail {
 		e.accepted = true
 	}
 	rc.mu.Unlock()
 
-	log := slog.With("event_id", id, "type", ev.Type, "attempt", attempt, "signature", "valid")
+	log := slog.With("event_id", id, "type", ev.Type, "payment_id", ev.Data.PaymentID, "attempt", attempt, "signature", "valid")
 	switch {
 	case fail:
 		log.Warn("webhook received, failing on purpose")
@@ -118,7 +145,7 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 		log.Info("webhook duplicate ignored")
 		w.WriteHeader(http.StatusOK)
 	default:
-		log.Info("webhook accepted", "body", string(body))
+		log.Info("webhook accepted")
 		w.WriteHeader(http.StatusOK)
 	}
 }

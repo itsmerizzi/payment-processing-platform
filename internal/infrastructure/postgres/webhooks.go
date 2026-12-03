@@ -17,6 +17,13 @@ func NewWebhooks(pool *pgxpool.Pool) *Webhooks {
 	return &Webhooks{pool: pool}
 }
 
+// CountPending feeds the webhook_deliveries_pending gauge.
+func (w *Webhooks) CountPending(ctx context.Context) (int64, error) {
+	var n int64
+	err := w.pool.QueryRow(ctx, `SELECT count(*) FROM webhook_deliveries WHERE status = 'pending'`).Scan(&n)
+	return n, err
+}
+
 // ProcessDue locks the due rows with FOR UPDATE SKIP LOCKED, like the outbox:
 // several dispatchers can run at once and each skips what the others hold. The
 // locks last until commit, so a crashed dispatcher releases its rows and they
