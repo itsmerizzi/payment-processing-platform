@@ -5,7 +5,10 @@ package postgres
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,6 +194,50 @@ func TestPublishPendingKeepsEventWhenPublishFails(t *testing.T) {
 	})
 	if !errors.Is(err, boom) || isPublished(t, pool, p.ID) {
 		t.Fatalf("err = %v, published = %v; the event must stay pending", err, isPublished(t, pool, p.ID))
+	}
+}
+
+type flakyPublisher struct {
+	failures atomic.Int32 // publishes left to fail
+	attempts atomic.Int32
+}
+
+func (f *flakyPublisher) Publish(context.Context, application.OutboxEvent) error {
+	f.attempts.Add(1)
+	if f.failures.Add(-1) >= 0 {
+		return errors.New("queue down")
+	}
+	return nil
+}
+
+// The queue being down must neither lose the event nor stop the publisher: it
+// retries with backoff and publishes once the queue is back.
+func TestPublisherRetriesUntilQueueRecovers(t *testing.T) {
+	outbox, repo, pool := newOutbox(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := newPayment(t)
+	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+		t.Fatal(err)
+	}
+	pub := &flakyPublisher{}
+	pub.failures.Store(3)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		application.NewPublishOutbox(outbox, pub, 1000).Run(ctx, 10*time.Millisecond,
+			application.Backoff{Base: 10 * time.Millisecond, Max: 50 * time.Millisecond}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !isPublished(t, pool, p.ID) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if !isPublished(t, pool, p.ID) || pub.attempts.Load() < 4 {
+		t.Fatalf("published=%v attempts=%d: want the event published after the failures", isPublished(t, pool, p.ID), pub.attempts.Load())
 	}
 }
 
