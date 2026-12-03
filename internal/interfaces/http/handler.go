@@ -2,10 +2,10 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,17 +16,43 @@ import (
 )
 
 type Handler struct {
-	create *application.CreatePayment
-	get    *application.GetPayment
+	create  *application.CreatePayment
+	get     *application.GetPayment
+	metrics Metrics
+	ready   func(context.Context) error
 }
 
-func NewHandler(create *application.CreatePayment, get *application.GetPayment) http.Handler {
-	h := &Handler{create: create, get: get}
+type Option func(*Handler)
+
+func WithMetrics(m Metrics) Option { return func(h *Handler) { h.metrics = m } }
+
+// WithReadiness sets the check behind /readyz (e.g. a database ping).
+func WithReadiness(f func(context.Context) error) Option { return func(h *Handler) { h.ready = f } }
+
+func NewHandler(create *application.CreatePayment, get *application.GetPayment, opts ...Option) http.Handler {
+	h := &Handler{create: create, get: get, metrics: nopMetrics{}}
+	for _, o := range opts {
+		o(h)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /payments", h.createPayment)
 	mux.HandleFunc("GET /payments/{id}", h.getPayment)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /readyz", h.readyz)
 	return mux
+}
+
+func (h *Handler) readyz(w http.ResponseWriter, r *http.Request) {
+	if h.ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := h.ready(ctx); err != nil {
+			logger(r.Context()).Warn("not ready", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "not_ready", "dependencies unavailable")
+			return
+		}
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 type createRequest struct {
@@ -65,12 +91,20 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		CallbackURL:    req.CallbackURL,
 	})
 	if err != nil {
-		handleError(w, err)
+		if errors.Is(err, application.ErrIdempotencyConflict) {
+			h.metrics.IdempotencyConflict()
+			logger(r.Context()).Warn("idempotency key reused with a different body")
+		}
+		handleError(w, r, err)
 		return
 	}
 	status := http.StatusOK // replay of an earlier request
 	if created {
 		status = http.StatusCreated
+		logger(r.Context()).Info("payment created", "payment_id", p.ID)
+	} else {
+		h.metrics.IdempotencyReplay()
+		logger(r.Context()).Info("idempotent replay", "payment_id", p.ID)
 	}
 	writeJSON(w, status, toResponse(p))
 }
@@ -83,13 +117,13 @@ func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.get.Execute(r.Context(), id)
 	if err != nil {
-		handleError(w, err)
+		handleError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toResponse(p))
 }
 
-func handleError(w http.ResponseWriter, err error) {
+func handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, application.ErrInvalidIdempotencyKey):
 		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", err.Error())
@@ -100,7 +134,7 @@ func handleError(w http.ResponseWriter, err error) {
 	case errors.Is(err, application.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	default:
-		slog.Error("unexpected error", "err", err)
+		logger(r.Context()).Error("unexpected error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 	}
 }
