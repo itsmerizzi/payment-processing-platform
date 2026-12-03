@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"payment-processing-platform/internal/domain"
@@ -19,7 +20,7 @@ type PaymentEvent struct {
 
 // ProcessPayment handles one queue message. A nil return means the message can
 // be deleted; any other error means it must stay in the queue to be redelivered
-// (except ErrUnprocessable, which the caller should drop).
+// (except ErrUnprocessable, which the caller sends to the DLQ).
 type ProcessPayment struct {
 	repo        PaymentRepository
 	provider    PaymentProvider
@@ -64,6 +65,7 @@ func (uc *ProcessPayment) Execute(ctx context.Context, msg Message) error {
 		if msg.ReceiveCount < uc.maxAttempts {
 			return err
 		}
+		slog.Warn("attempts exhausted, marking payment FAILED", "payment_id", p.ID, "attempt", msg.ReceiveCount)
 		return uc.finish(ctx, p, p.Fail)
 	case err != nil:
 		return err

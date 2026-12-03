@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -40,6 +41,15 @@ func run() error {
 		return err
 	}
 
+	backoffBase, err := config.Duration("WORKER_BACKOFF_BASE", time.Second)
+	if err != nil {
+		return err
+	}
+	backoffMax, err := config.Duration("WORKER_BACKOFF_MAX", 30*time.Second)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -56,8 +66,23 @@ func run() error {
 		return err
 	}
 
+	if err := q.UseDLQ(ctx, config.String("SQS_DLQ_NAME", "payments-dlq")); err != nil {
+		return err
+	}
+	// The worker must reach FAILED before the queue's redrive moves a valid
+	// payment's message to the DLQ with no final state (ADR 0004).
+	maxReceive, err := q.MaxReceiveCount(ctx)
+	if err != nil {
+		return err
+	}
+	if maxReceive > 0 && maxAttempts >= maxReceive {
+		return fmt.Errorf("WORKER_MAX_ATTEMPTS (%d) must be lower than the queue's maxReceiveCount (%d)", maxAttempts, maxReceive)
+	}
+
 	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.Clock{}, maxAttempts)
-	slog.Info("worker started", "max_attempts", maxAttempts, "provider_latency", latency)
+	consumer := application.NewConsumer(uc, q, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default())
+	slog.Info("worker started", "max_attempts", maxAttempts, "queue_max_receive_count", maxReceive,
+		"backoff_base", backoffBase, "backoff_max", backoffMax, "provider_latency", latency)
 
 	for ctx.Err() == nil {
 		msgs, err := q.Receive(ctx, 10, 10)
@@ -76,26 +101,9 @@ func run() error {
 				break // unprocessed messages reappear after the visibility timeout
 			}
 			// An in-flight message finishes even after SIGTERM.
-			handle(context.WithoutCancel(ctx), uc, q, m)
+			consumer.Handle(context.WithoutCancel(ctx), m)
 		}
 	}
 	slog.Info("shutting down")
 	return nil
-}
-
-func handle(ctx context.Context, uc *application.ProcessPayment, q *queue.SQS, m queue.Received) {
-	err := uc.Execute(ctx, m.Message)
-	switch {
-	case err == nil:
-		slog.Info("message processed", "body", string(m.Body), "receive_count", m.ReceiveCount)
-	case errors.Is(err, application.ErrUnprocessable):
-		slog.Error("dropping message", "err", err)
-	default:
-		// Not deleted: it comes back after the visibility timeout.
-		slog.Warn("processing failed, will be redelivered", "err", err, "body", string(m.Body), "receive_count", m.ReceiveCount)
-		return
-	}
-	if err := q.Delete(ctx, m); err != nil {
-		slog.Error("delete failed", "err", err)
-	}
 }

@@ -38,6 +38,15 @@ func run() error {
 		return err
 	}
 
+	backoffBase, err := config.Duration("OUTBOX_BACKOFF_BASE", time.Second)
+	if err != nil {
+		return err
+	}
+	backoffMax, err := config.Duration("OUTBOX_BACKOFF_MAX", 30*time.Second)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -55,23 +64,8 @@ func run() error {
 	}
 
 	uc := application.NewPublishOutbox(postgres.NewOutbox(pool), q, batch)
-	slog.Info("outbox publisher started", "interval", interval, "batch", batch)
-	for ctx.Err() == nil {
-		n, full, err := uc.Execute(ctx)
-		if n > 0 {
-			slog.Info("events published", "count", n)
-		}
-		if err != nil && ctx.Err() == nil {
-			slog.Error("publish failed", "err", err)
-		}
-		if full && err == nil {
-			continue // more may be waiting
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(interval):
-		}
-	}
+	slog.Info("outbox publisher started", "interval", interval, "batch", batch, "backoff_base", backoffBase, "backoff_max", backoffMax)
+	uc.Run(ctx, interval, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default())
 	slog.Info("shutting down")
 	return nil
 }

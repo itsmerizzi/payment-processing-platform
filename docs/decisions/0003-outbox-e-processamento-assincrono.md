@@ -39,6 +39,5 @@ Permite várias instâncias do publisher sem coordenação externa. Sem `SKIP LO
 
 ## Fora do escopo (próxima etapa)
 
-- **DLQ.** Hoje, ao esgotar as tentativas, o pagamento vira `FAILED` e a mensagem é apagada. A próxima etapa troca isso por uma Dead Letter Queue com `maxReceiveCount` na própria fila.
-- **Backoff exponencial configurável.** O intervalo entre tentativas é a visibility timeout fixa da fila.
+- **DLQ e backoff exponencial:** entregues na etapa 4, veja o [ADR 0004](0004-retentativas-e-dlq.md). Mensagens impossíveis de processar não são mais descartadas.
 - **Webhooks.** A notificação do resultado ao solicitante ainda não existe.
