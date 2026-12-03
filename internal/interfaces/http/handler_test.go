@@ -72,6 +72,9 @@ func TestCreatePaymentValidation(t *testing.T) {
 		{"negative amount", "k", `{"amount":-1,"currency":"BRL"}`, "validation_error"},
 		{"missing amount", "k", `{"currency":"BRL"}`, "validation_error"},
 		{"bad currency", "k", `{"amount":1,"currency":"REAL"}`, "validation_error"},
+		{"callback_url with ftp", "k", `{"amount":1,"currency":"BRL","callback_url":"ftp://x/y"}`, "validation_error"},
+		{"callback_url without host", "k", `{"amount":1,"currency":"BRL","callback_url":"/hook"}`, "validation_error"},
+		{"callback_url as number", "k", `{"amount":1,"currency":"BRL","callback_url":1}`, "invalid_body"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +92,26 @@ func TestCreatePaymentValidation(t *testing.T) {
 				t.Fatalf("content-type = %q", ct)
 			}
 		})
+	}
+}
+
+func TestCreatePaymentWithCallbackURL(t *testing.T) {
+	h := newServer()
+	body := `{"amount":1000,"currency":"BRL","callback_url":"http://webhook-receiver:9000/webhooks"}`
+	first := do(h, "POST", "/payments", "k1", body)
+	if first.Code != 201 || !strings.Contains(first.Body.String(), `"callback_url":"http://webhook-receiver:9000/webhooks"`) {
+		t.Fatalf("first = %d %s", first.Code, first.Body)
+	}
+	if replay := do(h, "POST", "/payments", "k1", body); replay.Code != 200 || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay = %d %s", replay.Code, replay.Body)
+	}
+	other := do(h, "POST", "/payments", "k1", `{"amount":1000,"currency":"BRL","callback_url":"http://elsewhere/x"}`)
+	if other.Code != 422 || !strings.Contains(other.Body.String(), "idempotency_conflict") {
+		t.Fatalf("other callback = %d %s", other.Code, other.Body)
+	}
+	// Without callback_url the field is absent from the response.
+	if plain := do(h, "POST", "/payments", "k2", `{"amount":1000,"currency":"BRL"}`); strings.Contains(plain.Body.String(), "callback_url") {
+		t.Fatalf("plain = %s", plain.Body)
 	}
 }
 

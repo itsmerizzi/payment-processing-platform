@@ -79,7 +79,7 @@ func run() error {
 		return fmt.Errorf("WORKER_MAX_ATTEMPTS (%d) must be lower than the queue's maxReceiveCount (%d)", maxAttempts, maxReceive)
 	}
 
-	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.Clock{}, maxAttempts)
+	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.UUIDv7{}, system.Clock{}, maxAttempts)
 	consumer := application.NewConsumer(uc, q, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default())
 	slog.Info("worker started", "max_attempts", maxAttempts, "queue_max_receive_count", maxReceive,
 		"backoff_base", backoffBase, "backoff_max", backoffMax, "provider_latency", latency)

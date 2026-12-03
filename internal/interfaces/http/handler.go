@@ -30,21 +30,23 @@ func NewHandler(create *application.CreatePayment, get *application.GetPayment) 
 }
 
 type createRequest struct {
-	Amount   int64  `json:"amount"`
-	Currency string `json:"currency"`
+	Amount      int64  `json:"amount"`
+	Currency    string `json:"currency"`
+	CallbackURL string `json:"callback_url"`
 }
 
 type paymentResponse struct {
-	ID        string    `json:"id"`
-	Amount    int64     `json:"amount"`
-	Currency  string    `json:"currency"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	Amount      int64     `json:"amount"`
+	Currency    string    `json:"currency"`
+	Status      string    `json:"status"`
+	CallbackURL string    `json:"callback_url,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func toResponse(p *domain.Payment) paymentResponse {
-	return paymentResponse{p.ID, p.AmountCents, p.Currency, string(p.Status), p.CreatedAt, p.UpdatedAt}
+	return paymentResponse{p.ID, p.AmountCents, p.Currency, string(p.Status), p.CallbackURL, p.CreatedAt, p.UpdatedAt}
 }
 
 func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +62,7 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		AmountCents:    req.Amount,
 		Currency:       req.Currency,
+		CallbackURL:    req.CallbackURL,
 	})
 	if err != nil {
 		handleError(w, err)
@@ -90,7 +93,7 @@ func handleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, application.ErrInvalidIdempotencyKey):
 		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", err.Error())
-	case errors.Is(err, domain.ErrInvalidAmount), errors.Is(err, domain.ErrInvalidCurrency):
+	case errors.Is(err, domain.ErrInvalidAmount), errors.Is(err, domain.ErrInvalidCurrency), errors.Is(err, domain.ErrInvalidCallbackURL):
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 	case errors.Is(err, application.ErrIdempotencyConflict):
 		writeError(w, http.StatusUnprocessableEntity, "idempotency_conflict", err.Error())

@@ -21,16 +21,20 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-const selectCols = `id::text, amount_cents, currency, status, created_at, updated_at`
+const selectCols = `id::text, amount_cents, currency, status, callback_url, created_at, updated_at`
 
 func scan(row pgx.Row, extra ...any) (*domain.Payment, error) {
 	var p domain.Payment
 	var status string
-	dest := append([]any{&p.ID, &p.AmountCents, &p.Currency, &status, &p.CreatedAt, &p.UpdatedAt}, extra...)
+	var callback *string // NULL when there is no webhook
+	dest := append([]any{&p.ID, &p.AmountCents, &p.Currency, &status, &callback, &p.CreatedAt, &p.UpdatedAt}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	p.Status = domain.Status(status)
+	if callback != nil {
+		p.CallbackURL = *callback
+	}
 	return &p, nil
 }
 
@@ -46,10 +50,10 @@ func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, ke
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO payments (id, idempotency_key, request_hash, amount_cents, currency, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO payments (id, idempotency_key, request_hash, amount_cents, currency, status, callback_url, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9)
 		ON CONFLICT (idempotency_key) DO NOTHING`,
-		p.ID, key, requestHash, p.AmountCents, p.Currency, string(p.Status), p.CreatedAt, p.UpdatedAt)
+		p.ID, key, requestHash, p.AmountCents, p.Currency, string(p.Status), p.CallbackURL, p.CreatedAt, p.UpdatedAt)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -83,6 +87,32 @@ func (r *Repository) UpdateStatus(ctx context.Context, p *domain.Payment, from d
 		`UPDATE payments SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`,
 		string(p.Status), p.UpdatedAt, p.ID, string(from))
 	return tag.RowsAffected() == 1, err
+}
+
+// Finalize does the compare-and-set and the webhook insert in one transaction.
+func (r *Repository) Finalize(ctx context.Context, p *domain.Payment, from domain.Status, d *application.WebhookDelivery) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE payments SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`,
+		string(p.Status), p.UpdatedAt, p.ID, string(from))
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	if d != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO webhook_deliveries (id, payment_id, event_type, payload, url, next_attempt_at, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $6)
+			ON CONFLICT (payment_id, event_type) DO NOTHING`,
+			d.ID, d.PaymentID, d.Type, string(d.Payload), d.URL, d.NextAttemptAt); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (*domain.Payment, error) {

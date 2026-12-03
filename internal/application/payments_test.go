@@ -75,10 +75,10 @@ func TestCreatePaymentValidation(t *testing.T) {
 		in   application.CreatePaymentInput
 		want error
 	}{
-		{"empty key", application.CreatePaymentInput{"", 100, "BRL"}, application.ErrInvalidIdempotencyKey},
-		{"long key", application.CreatePaymentInput{strings.Repeat("a", 256), 100, "BRL"}, application.ErrInvalidIdempotencyKey},
-		{"zero amount", application.CreatePaymentInput{"k", 0, "BRL"}, domain.ErrInvalidAmount},
-		{"bad currency", application.CreatePaymentInput{"k", 100, "XX"}, domain.ErrInvalidCurrency},
+		{"empty key", application.CreatePaymentInput{"", 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
+		{"long key", application.CreatePaymentInput{strings.Repeat("a", 256), 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
+		{"zero amount", application.CreatePaymentInput{"k", 0, "BRL", ""}, domain.ErrInvalidAmount},
+		{"bad currency", application.CreatePaymentInput{"k", 100, "XX", ""}, domain.ErrInvalidCurrency},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

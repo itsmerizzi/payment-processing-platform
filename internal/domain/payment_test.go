@@ -29,7 +29,7 @@ func TestNewPayment(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewPayment(tt.id, tt.amount, tt.currency, t0)
+			p, err := NewPayment(tt.id, tt.amount, tt.currency, "", t0)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}

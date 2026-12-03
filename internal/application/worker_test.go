@@ -24,7 +24,7 @@ func workerSetup(t *testing.T, prov *fakes.Provider) (*application.ProcessPaymen
 	if err != nil {
 		t.Fatal(err)
 	}
-	return application.NewProcessPayment(repo, prov, clock, maxAttempts), repo, p.ID
+	return application.NewProcessPayment(repo, prov, &fakes.SeqIDs{}, clock, maxAttempts), repo, p.ID
 }
 
 func msg(id string, receiveCount int) application.Message {
