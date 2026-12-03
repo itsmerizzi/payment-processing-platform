@@ -1,5 +1,7 @@
 # Payment Processing Platform
 
+[![CI](https://github.com/itsmerizzi/payment-processing-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/itsmerizzi/payment-processing-platform/actions/workflows/ci.yml)
+
 Plataforma **simulada** de processamento de pagamentos em Go (API, workers, PostgreSQL, SQS, Outbox, webhooks), construída por etapas para estudo. O plano completo está em [`docs/plano.md`](docs/plano.md); decisões em [`docs/decisions`](docs/decisions).
 
 Estado atual: etapa 3 — Outbox transacional, fila (ElasticMQ/SQS) e Payment Worker.

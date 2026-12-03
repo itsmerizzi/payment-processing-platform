@@ -5,7 +5,7 @@ PG_USER ?= payments
 PG_PASSWORD ?= payments
 PG_DB ?= payments
 
-.PHONY: test test-integration fmt vet tidy up down
+.PHONY: test test-integration fmt fmt-check vet tidy up down
 
 test:
 	$(GO) go test ./...
@@ -22,6 +22,10 @@ test-integration:
 
 fmt:
 	$(GO) gofmt -l -w .
+
+# Fails (without rewriting files) when gofmt would change anything; used by CI.
+fmt-check:
+	@out=$$($(GO) gofmt -l .); if [ -n "$$out" ]; then echo "gofmt differences in:"; echo "$$out"; exit 1; fi
 
 vet:
 	$(GO) go vet ./... && $(GO) go vet -tags integration ./...
