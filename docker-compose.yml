@@ -11,6 +11,14 @@ x-app-env: &app-env
   AWS_REGION: us-east-1
   AWS_ACCESS_KEY_ID: dev
   AWS_SECRET_ACCESS_KEY: dev
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+# The background processes serve /metrics, /healthz and /readyz on :9100.
+x-bg-health: &bg-health
+  test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/readyz"]
+  interval: 5s
+  timeout: 3s
+  retries: 10
 
 x-worker-deps: &worker-deps
   postgres:
@@ -70,6 +78,9 @@ services:
       OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-10}
       OUTBOX_BACKOFF_BASE: ${OUTBOX_BACKOFF_BASE:-1s}
       OUTBOX_BACKOFF_MAX: ${OUTBOX_BACKOFF_MAX:-30s}
+      OUTBOX_RETENTION: ${OUTBOX_RETENTION:-168h}
+      OUTBOX_CLEANUP_INTERVAL: ${OUTBOX_CLEANUP_INTERVAL:-1m}
+    healthcheck: *bg-health
     depends_on: *worker-deps
 
   worker:
@@ -82,6 +93,7 @@ services:
       WORKER_BACKOFF_BASE: ${WORKER_BACKOFF_BASE:-1s}
       WORKER_BACKOFF_MAX: ${WORKER_BACKOFF_MAX:-30s}
       PROVIDER_LATENCY: ${PROVIDER_LATENCY:-0s}
+    healthcheck: *bg-health
     depends_on: *worker-deps
 
   webhook-dispatcher:
@@ -96,6 +108,8 @@ services:
       WEBHOOK_TIMEOUT: ${WEBHOOK_TIMEOUT:-5s}
       WEBHOOK_BACKOFF_BASE: ${WEBHOOK_BACKOFF_BASE:-2s}
       WEBHOOK_BACKOFF_MAX: ${WEBHOOK_BACKOFF_MAX:-1m}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck: *bg-health
     depends_on:
       postgres:
         condition: service_healthy
@@ -111,6 +125,7 @@ services:
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
       WEBHOOK_RECEIVER_FAIL_FIRST: ${WEBHOOK_RECEIVER_FAIL_FIRST:-0}
       WEBHOOK_TOLERANCE: ${WEBHOOK_TOLERANCE:-5m}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/healthz"]
       interval: 5s
@@ -122,6 +137,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}?sslmode=disable
       HTTP_ADDR: ":8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
@@ -130,10 +146,32 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Only with `--profile observability` (make up-observability).
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=2d"
+    volumes:
+      - ./deployments/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      - api
+      - outbox
+      - worker
+      - webhook-dispatcher
 
 volumes:
   pgdata:

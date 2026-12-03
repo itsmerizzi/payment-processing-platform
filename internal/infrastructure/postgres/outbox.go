@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -14,6 +15,23 @@ type Outbox struct {
 
 func NewOutbox(pool *pgxpool.Pool) *Outbox {
 	return &Outbox{pool: pool}
+}
+
+// DeletePublished removes one small batch of old published rows (served by
+// outbox_published_idx) so the table does not grow forever.
+func (o *Outbox) DeletePublished(ctx context.Context, before time.Time, limit int) (int, error) {
+	tag, err := o.pool.Exec(ctx, `
+		DELETE FROM outbox WHERE id IN (
+			SELECT id FROM outbox WHERE published_at < $1
+			ORDER BY published_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, before, limit)
+	return int(tag.RowsAffected()), err
+}
+
+// CountPending feeds the outbox_pending_events gauge.
+func (o *Outbox) CountPending(ctx context.Context) (int64, error) {
+	var n int64
+	err := o.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at IS NULL`).Scan(&n)
+	return n, err
 }
 
 // PublishPending locks pending rows with FOR UPDATE SKIP LOCKED, so several

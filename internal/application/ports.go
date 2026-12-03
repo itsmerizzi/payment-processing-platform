@@ -48,6 +48,9 @@ type OutboxStore interface {
 	// first error. Concurrent callers never receive the same event. Delivery is
 	// at-least-once: a crash between publish and the mark resends the event.
 	PublishPending(ctx context.Context, limit int, publish func(context.Context, OutboxEvent) error) (int, error)
+	// DeletePublished deletes up to limit events published before the cutoff and
+	// returns how many it deleted. Pending events are never touched.
+	DeletePublished(ctx context.Context, before time.Time, limit int) (int, error)
 }
 
 type EventPublisher interface {

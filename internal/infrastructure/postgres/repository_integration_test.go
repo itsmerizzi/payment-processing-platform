@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +29,19 @@ func newRepo(t *testing.T) (*Repository, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+
+	// Never wipe a database that is not a dedicated test one (make test-integration
+	// uses payments_test, not the database of `make up`).
+	var db string
+	if err := pool.QueryRow(context.Background(), `SELECT current_database()`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(db, "_test") {
+		t.Fatalf("refusing to run against database %q: the name must end in _test", db)
+	}
+	if _, err := pool.Exec(context.Background(), `TRUNCATE payments, outbox, webhook_deliveries`); err != nil {
+		t.Fatal(err)
+	}
 	return NewRepository(pool), pool
 }
 

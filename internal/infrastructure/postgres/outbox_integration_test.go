@@ -241,6 +241,89 @@ func TestPublisherRetriesUntilQueueRecovers(t *testing.T) {
 	}
 }
 
+// Old published rows are deleted in small batches; recent and pending ones stay.
+func TestDeletePublishedKeepsRecentAndPending(t *testing.T) {
+	outbox, repo, pool := newOutbox(t)
+	ctx := context.Background()
+	var old, recent, pending []string
+	for i := 0; i < 5; i++ {
+		p := newPayment(t)
+		if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case i < 3:
+			old = append(old, p.ID)
+		case i == 3:
+			recent = append(recent, p.ID)
+		default:
+			pending = append(pending, p.ID)
+		}
+	}
+	set := func(ids []string, age time.Duration) {
+		if _, err := pool.Exec(ctx, `UPDATE outbox SET published_at = now() - make_interval(secs => $2) WHERE aggregate_id = ANY($1::uuid[])`,
+			ids, age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(old, 8*24*time.Hour)
+	set(recent, time.Hour)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+
+	// A batch of 2 deletes 2 of the 3 old rows, the next one the last.
+	for _, want := range []int{2, 1, 0} {
+		if n, err := outbox.DeletePublished(ctx, cutoff, 2); err != nil || n != want {
+			t.Fatalf("deleted = %d, err = %v, want %d", n, err, want)
+		}
+	}
+	for ids, want := range map[string]int{old[0]: 0, old[2]: 0, recent[0]: 1, pending[0]: 1} {
+		if n := outboxCount(t, pool, ids); n != want {
+			t.Fatalf("rows for %s = %d, want %d", ids, n, want)
+		}
+	}
+}
+
+// The publisher itself cleans up: Run deletes old published events periodically.
+func TestPublisherRunDeletesOldPublishedEvents(t *testing.T) {
+	outbox, repo, pool := newOutbox(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	oldP, newP := newPayment(t), newPayment(t)
+	for _, p := range []*domain.Payment{oldP, newP} {
+		if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// oldP's event was published 8 days ago; newP's is still pending (and must stay).
+	if _, err := pool.Exec(ctx, `UPDATE outbox SET published_at = now() - interval '8 days' WHERE aggregate_id = $1`, oldP.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The publisher below never publishes newP: it fails on purpose, so the row stays pending.
+		application.NewPublishOutbox(outbox, failingPublisher{}, 10).WithRetention(7*24*time.Hour, 10*time.Millisecond).
+			Run(ctx, 10*time.Millisecond, application.Backoff{Base: 10 * time.Millisecond, Max: 20 * time.Millisecond},
+				slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for outboxCount(t, pool, oldP.ID) != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if outboxCount(t, pool, oldP.ID) != 0 || outboxCount(t, pool, newP.ID) != 1 {
+		t.Fatalf("old rows = %d, pending rows = %d; want 0 and 1", outboxCount(t, pool, oldP.ID), outboxCount(t, pool, newP.ID))
+	}
+}
+
+type failingPublisher struct{}
+
+func (failingPublisher) Publish(context.Context, application.OutboxEvent) error {
+	return errors.New("queue down")
+}
+
 // Two publishers running at once must not send the same event (SKIP LOCKED).
 func TestPublishPendingSkipsLockedRows(t *testing.T) {
 	outbox, repo, _ := newOutbox(t)

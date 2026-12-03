@@ -4,23 +4,26 @@
 
 Plataforma **simulada** de processamento de pagamentos em Go (API, workers, PostgreSQL, SQS, Outbox, webhooks), construída por etapas para estudo. O plano completo está em [`docs/plano.md`](docs/plano.md); decisões em [`docs/decisions`](docs/decisions).
 
-Estado atual: etapa 5 — webhooks com assinatura HMAC, retentativas e receptor de teste (sobre retentativas/DLQ e CI da etapa 4, e o Outbox, a fila e o Payment Worker da etapa 3).
+Estado atual: etapa 6 — qualidade: testes isolados e end-to-end, logs JSON, métricas Prometheus e health checks (sobre os webhooks da etapa 5, retentativas/DLQ e CI da etapa 4, e o Outbox, a fila e o Payment Worker da etapa 3).
 
 ## Requisitos
 
-Apenas Docker (com Compose) e `make`. Go não precisa estar instalado: tudo roda na imagem `golang:1.25-alpine`.
+Apenas Docker (com Compose) e `make`. Go não precisa estar instalado: tudo roda em imagens `golang:1.25-alpine` (formatação, vet, build) e `golang:1.25` (testes com `-race`, que precisam de CGO).
 
 ## Comandos
 
 ```sh
-make test              # testes unitários em container
-make test-integration  # testes do repositório, do outbox e da fila contra Postgres e ElasticMQ do compose
+make test              # testes unitários com -race e cobertura por pacote
+make test-integration  # testes do repositório, do outbox e da fila: banco payments_test próprio (recriado a cada execução) + ElasticMQ do compose
+make test-e2e          # sobe o compose (projeto ppp-e2e, outras portas), cria pagamentos por HTTP, confere estado e webhook, derruba
 make fmt               # gofmt (reescreve os arquivos)
 make fmt-check         # falha se o gofmt mudaria algo (usado na CI)
 make vet               # go vet
+make lint              # golangci-lint (versão fixada no Makefile, config em .golangci.yml)
 make dlq               # quantas mensagens há na DLQ e o que são
 make up                # constrói e sobe Postgres, migrations, ElasticMQ, API, outbox, worker, webhook-dispatcher e webhook-receiver
-make down              # derruba tudo (o volume com os dados é mantido)
+make up-observability  # o mesmo, mais o Prometheus em http://localhost:9090
+make down              # derruba tudo, inclusive o Prometheus (o volume com os dados é mantido)
 ```
 
 A API fica em `http://localhost:8080` e o Postgres em `localhost:5433` (usuário/senha/banco `payments` por padrão; sobrescreva com `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `API_PORT`). As migrations em `migrations/` rodam sozinhas no `make up` (imagem `migrate/migrate`).
@@ -157,7 +160,7 @@ Em Go, [`webhook.Verify`](internal/infrastructure/webhook/signature.go) faz os p
 
 ### Receptor de teste
 
-O compose sobe `webhook-receiver` (`cmd/webhook-receiver`, porta 9000 só na rede do compose): valida a assinatura, loga `event_id`, `type` e o número da tentativa, e ignora duplicatas. Segredo padrão de dev: `dev-webhook-secret`.
+O compose sobe `webhook-receiver` (`cmd/webhook-receiver`, porta 9000 só na rede do compose): valida a assinatura, loga `event_id`, `type` e o número da tentativa, e ignora duplicatas. `GET /events?payment_id=<id>` lista os eventos aceitos (usado pelo teste end-to-end). Segredo padrão de dev: `dev-webhook-secret`.
 
 ```sh
 make up
@@ -178,9 +181,68 @@ WEBHOOK_RECEIVER_FAIL_FIRST=2 docker compose up -d --wait webhook-receiver
 docker compose exec postgres psql -U payments -c "SELECT event_type, status, attempts, last_status FROM webhook_deliveries ORDER BY created_at DESC LIMIT 5"
 ```
 
+## Observabilidade
+
+Decisões e mapeamento para a AWS no [ADR 0006](docs/decisions/0006-observabilidade.md).
+
+### Logs
+
+Todos os serviços escrevem JSON em stdout (`slog`), com `service` e campos de contexto de nomes fixos: `payment_id`, `event_id`, `attempt`, `duration_ms`, `error`. O nível vem de `LOG_LEVEL` (`debug`, `info`, `warn`, `error`; padrão `info`). A API aceita `X-Request-Id` (ou gera um) e o devolve no header; cada requisição vira uma linha `request` com método, rota, status e duração. Segredos, headers e corpos não são logados.
+
+Para seguir um pagamento por API, outbox, worker e webhook-dispatcher, filtre pelo `payment_id` (o `sort` ordena pelo `time`, que abre cada linha):
+
+```sh
+ID=<payment_id>
+docker compose logs --no-log-prefix | grep "$ID" | sort | jq -r '[.time[11:23], .service, .msg, (.attempt // "" | tostring)] | join("  ")'
+```
+
+```text
+18:50:02.296  api  payment created
+18:50:02.588  outbox  event published
+18:50:02.595  worker  provider responded
+18:50:02.596  worker  payment finalized
+18:50:02.596  worker  message processed
+18:50:09.271  webhook-receiver  webhook accepted
+18:50:09.271  webhook-dispatcher  webhook delivered
+```
+
+Sem `jq`, `docker compose logs | grep <id>` já mostra as linhas. Para uma requisição específica da API: `docker compose logs api | grep <request_id>`.
+
+### Métricas e health
+
+A API expõe `/metrics` na porta 8080; outbox, worker e webhook-dispatcher expõem `/metrics`, `/healthz` e `/readyz` em `:9100` (`METRICS_ADDR`), só na rede do compose. `/healthz` diz que o processo está vivo; `/readyz` confere Postgres (e a fila, no outbox e no worker) e é o que os healthchecks do compose usam. A API também tem `/readyz` (503 sem banco).
+
+| Serviço | Métricas |
+|---|---|
+| API | `http_requests_total{method,route,status}`, `http_request_duration_seconds`, `idempotency_replays_total`, `idempotency_conflicts_total` |
+| Outbox | `outbox_events_published_total`, `outbox_publish_failures_total`, `outbox_events_cleaned_total`, `outbox_pending_events` |
+| Worker | `worker_messages_processed_total{result}` (`approved`, `declined`, `failed`, `dlq`, `retry`), `worker_attempts_total`, `worker_provider_call_duration_seconds{result}` |
+| Webhooks | `webhook_deliveries_total{result}` (`delivered`, `retry`, `failed`), `webhook_attempts_total`, `webhook_deliveries_pending` |
+
+```sh
+make up-observability      # Prometheus em http://localhost:9090 (Status > Targets mostra os 4 serviços)
+```
+
+Queries úteis (na UI ou com `curl -s localhost:9090/api/v1/query --data-urlencode 'query=...'`):
+
+```text
+sum by (route, status) (increase(http_requests_total[5m]))                         # requisições por rota e status
+histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))   # p95 de latência da API
+sum by (result) (increase(worker_messages_processed_total[5m]))                    # desfechos dos pagamentos
+sum(rate(worker_messages_processed_total{result="retry"}[5m])) / sum(rate(worker_attempts_total[5m]))   # fração de tentativas que falham
+outbox_pending_events                                                              # > 0 por muito tempo: publisher parado ou fila fora do ar
+webhook_deliveries_pending                                                         # entregas esperando (cliente fora do ar?)
+sum by (result) (increase(webhook_deliveries_total[5m]))                           # entregues, retentativas e falhas
+increase(idempotency_conflicts_total[1h])                                          # clientes reusando chave com outro corpo
+```
+
+### Limpeza da outbox
+
+O outbox publisher apaga, a cada `OUTBOX_CLEANUP_INTERVAL`, os eventos já publicados há mais de `OUTBOX_RETENTION` (7 dias; `0` desliga), em lotes de 100. Eventos pendentes nunca são apagados.
+
 ## CI
 
-O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e pushes na `main`, com os mesmos alvos do Makefile: `make fmt-check` e `make vet`, `make test` e `make test-integration` (Postgres e ElasticMQ via compose).
+O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e pushes na `main`, com os mesmos alvos do Makefile, em jobs separados: formatação, vet e `make lint`; testes unitários com `-race` (a cobertura por pacote vai para o resumo do job); testes de integração (Postgres e ElasticMQ via compose); e o teste end-to-end (`make test-e2e`).
 
 ### Configuração (variáveis de ambiente)
 
@@ -192,6 +254,11 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `OUTBOX_POLL_INTERVAL` | outbox | `1s` |
 | `OUTBOX_BATCH_SIZE` | outbox | `10` |
 | `OUTBOX_BACKOFF_BASE`, `OUTBOX_BACKOFF_MAX` | outbox | `1s`, `30s` |
+| `OUTBOX_RETENTION` | outbox | `168h` (7 dias); `0` não apaga nada |
+| `OUTBOX_CLEANUP_INTERVAL` | outbox | `1m` |
+| `LOG_LEVEL` | todos | `info` (`debug`, `info`, `warn`, `error`) |
+| `METRICS_ADDR` | outbox, worker, webhook-dispatcher | `:9100` |
+| `PROMETHEUS_PORT` | compose (profile `observability`) | `9090` |
 | `SQS_DLQ_NAME` | worker | `payments-dlq` |
 | `WORKER_MAX_ATTEMPTS` | worker | `5` (deve ser menor que o `maxReceiveCount` da fila) |
 | `WORKER_BACKOFF_BASE`, `WORKER_BACKOFF_MAX` | worker | `1s`, `30s` |

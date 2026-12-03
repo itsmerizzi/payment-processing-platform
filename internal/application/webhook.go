@@ -102,19 +102,29 @@ type DispatchWebhooks struct {
 	maxAttempts int
 	batchSize   int
 	log         *slog.Logger
+	metrics     WebhookMetrics
 }
 
 func NewDispatchWebhooks(store WebhookStore, sender WebhookSender, clock Clock, backoff Backoff, maxAttempts, batchSize int, log *slog.Logger) *DispatchWebhooks {
-	return &DispatchWebhooks{store: store, sender: sender, clock: clock, backoff: backoff, maxAttempts: maxAttempts, batchSize: batchSize, log: log}
+	return &DispatchWebhooks{store: store, sender: sender, clock: clock, backoff: backoff, maxAttempts: maxAttempts, batchSize: batchSize, log: log, metrics: NopMetrics{}}
+}
+
+func (uc *DispatchWebhooks) WithMetrics(m WebhookMetrics) *DispatchWebhooks {
+	uc.metrics = m
+	return uc
 }
 
 // Deliver makes one attempt and decides what happens next.
 func (uc *DispatchWebhooks) Deliver(ctx context.Context, d WebhookDelivery) WebhookResult {
 	attempt := d.Attempts + 1
+	start := time.Now()
 	status, err := uc.sender.Send(ctx, d)
-	log := uc.log.With("event_id", d.ID, "type", d.Type, "payment_id", d.PaymentID, "attempt", attempt)
+	took := time.Since(start).Milliseconds()
+	log := uc.log.With("event_id", d.ID, "type", d.Type, "payment_id", d.PaymentID, "attempt", attempt, "duration_ms", took)
+	uc.metrics.Attempt()
 
 	if err == nil && status >= 200 && status < 300 {
+		uc.metrics.Result(ResultDelivered)
 		log.Info("webhook delivered", "http_status", status)
 		return WebhookResult{Status: WebhookDelivered, HTTPStatus: status}
 	}
@@ -125,12 +135,14 @@ func (uc *DispatchWebhooks) Deliver(ctx context.Context, d WebhookDelivery) Webh
 		res.Error = fmt.Sprintf("unexpected HTTP status %d", status)
 	}
 	if attempt >= uc.maxAttempts {
-		log.Error("webhook delivery failed, attempts exhausted", "http_status", status, "err", res.Error)
+		uc.metrics.Result(ResultFailed)
+		log.Error("webhook delivery failed, attempts exhausted", "http_status", status, "error", res.Error)
 		res.Status = WebhookFailed
 		return res
 	}
 	delay := uc.backoff.Delay(attempt)
-	log.Warn("webhook delivery failed, will retry", "http_status", status, "err", res.Error, "retry_in", delay)
+	uc.metrics.Result(ResultRetry)
+	log.Warn("webhook delivery failed, will retry", "http_status", status, "error", res.Error, "retry_in", delay)
 	res.Status, res.NextAttemptAt = WebhookPending, uc.clock.Now().Add(delay)
 	return res
 }
@@ -155,7 +167,7 @@ func (uc *DispatchWebhooks) Run(ctx context.Context, interval time.Duration) {
 		case err != nil:
 			failures++
 			wait = uc.backoff.Delay(failures)
-			uc.log.Error("dispatch failed, will retry", "err", err, "consecutive_failures", failures, "retry_in", wait)
+			uc.log.Error("dispatch failed, will retry", "error", err, "consecutive_failures", failures, "retry_in", wait)
 		case full:
 			failures, wait = 0, 0
 		default:

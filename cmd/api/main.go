@@ -13,14 +13,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"payment-processing-platform/internal/application"
+	"payment-processing-platform/internal/infrastructure/observability"
 	"payment-processing-platform/internal/infrastructure/postgres"
 	"payment-processing-platform/internal/infrastructure/system"
 	apihttp "payment-processing-platform/internal/interfaces/http"
 )
 
 func main() {
+	observability.SetupLogger("api")
 	if err := run(); err != nil {
-		slog.Error("api stopped", "err", err)
+		slog.Error("api stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -47,12 +49,20 @@ func run() error {
 		return err
 	}
 
+	reg := observability.NewRegistry()
+	metrics := observability.NewAPIMetrics(reg)
 	repo := postgres.NewRepository(pool)
-	handler := apihttp.NewHandler(
+	api := apihttp.NewHandler(
 		application.NewCreatePayment(repo, system.UUIDv7{}, system.Clock{}),
 		application.NewGetPayment(repo),
+		apihttp.WithMetrics(metrics),
+		apihttp.WithReadiness(pool.Ping),
 	)
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	// /metrics sits outside the request middleware: scrapes are not API traffic.
+	root := http.NewServeMux()
+	root.Handle("GET /metrics", observability.MetricsHandler(reg))
+	root.Handle("/", apihttp.Middleware(api, slog.Default(), metrics))
+	srv := &http.Server{Addr: addr, Handler: root, ReadHeaderTimeout: 5 * time.Second}
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()

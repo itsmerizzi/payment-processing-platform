@@ -13,13 +13,15 @@ import (
 
 	"payment-processing-platform/internal/application"
 	"payment-processing-platform/internal/config"
+	"payment-processing-platform/internal/infrastructure/observability"
 	"payment-processing-platform/internal/infrastructure/postgres"
 	"payment-processing-platform/internal/infrastructure/queue"
 )
 
 func main() {
+	observability.SetupLogger("outbox")
 	if err := run(); err != nil {
-		slog.Error("outbox publisher stopped", "err", err)
+		slog.Error("outbox publisher stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -47,6 +49,16 @@ func run() error {
 		return err
 	}
 
+	// 0 keeps published events forever.
+	retention, err := config.Duration("OUTBOX_RETENTION", 7*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	cleanupEvery, err := config.Duration("OUTBOX_CLEANUP_INTERVAL", time.Minute)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -63,8 +75,21 @@ func run() error {
 		return err
 	}
 
-	uc := application.NewPublishOutbox(postgres.NewOutbox(pool), q, batch)
-	slog.Info("outbox publisher started", "interval", interval, "batch", batch, "backoff_base", backoffBase, "backoff_max", backoffMax)
+	reg := observability.NewRegistry()
+	store := postgres.NewOutbox(pool)
+	observability.PendingGauge(reg, "outbox_pending_events", "Events waiting to be sent to the queue.", store.CountPending)
+	observability.ServeAdmin(ctx, config.String("METRICS_ADDR", ":9100"), reg, func(ctx context.Context) error {
+		if err := pool.Ping(ctx); err != nil {
+			return err
+		}
+		return q.Ping(ctx)
+	})
+
+	uc := application.NewPublishOutbox(store, q, batch).
+		WithMetrics(observability.NewOutboxMetrics(reg)).
+		WithRetention(retention, cleanupEvery)
+	slog.Info("outbox publisher started", "interval", interval, "batch", batch, "backoff_base", backoffBase, "backoff_max", backoffMax,
+		"retention", retention, "cleanup_interval", cleanupEvery)
 	uc.Run(ctx, interval, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default())
 	slog.Info("shutting down")
 	return nil

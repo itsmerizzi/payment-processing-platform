@@ -13,14 +13,16 @@ import (
 
 	"payment-processing-platform/internal/application"
 	"payment-processing-platform/internal/config"
+	"payment-processing-platform/internal/infrastructure/observability"
 	"payment-processing-platform/internal/infrastructure/postgres"
 	"payment-processing-platform/internal/infrastructure/system"
 	"payment-processing-platform/internal/infrastructure/webhook"
 )
 
 func main() {
+	observability.SetupLogger("webhook-dispatcher")
 	if err := run(); err != nil {
-		slog.Error("webhook dispatcher stopped", "err", err)
+		slog.Error("webhook dispatcher stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -71,8 +73,14 @@ func run() error {
 		return err
 	}
 
-	uc := application.NewDispatchWebhooks(postgres.NewWebhooks(pool), webhook.NewSender(secret, timeout), system.Clock{},
-		application.Backoff{Base: backoffBase, Max: backoffMax}, maxAttempts, batch, slog.Default())
+	reg := observability.NewRegistry()
+	store := postgres.NewWebhooks(pool)
+	observability.PendingGauge(reg, "webhook_deliveries_pending", "Webhook deliveries waiting to be sent.", store.CountPending)
+	observability.ServeAdmin(ctx, config.String("METRICS_ADDR", ":9100"), reg, pool.Ping)
+
+	uc := application.NewDispatchWebhooks(store, webhook.NewSender(secret, timeout), system.Clock{},
+		application.Backoff{Base: backoffBase, Max: backoffMax}, maxAttempts, batch, slog.Default()).
+		WithMetrics(observability.NewWebhookMetrics(reg))
 	slog.Info("webhook dispatcher started", "interval", interval, "batch", batch, "max_attempts", maxAttempts,
 		"timeout", timeout, "backoff_base", backoffBase, "backoff_max", backoffMax)
 	uc.Run(ctx, interval)

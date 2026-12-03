@@ -38,7 +38,7 @@ func queues(t *testing.T, maxReceive int) (main, dlq *SQS) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { c.DeleteQueue(ctx, &sqs.DeleteQueueInput{QueueUrl: out.QueueUrl}) })
+		t.Cleanup(func() { _, _ = c.DeleteQueue(ctx, &sqs.DeleteQueueInput{QueueUrl: out.QueueUrl}) })
 		return aws.ToString(out.QueueUrl)
 	}
 	dlqURL := create(name+"-dlq", nil)

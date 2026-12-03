@@ -31,6 +31,8 @@ func (s *flakyStore) PublishPending(context.Context, int, func(context.Context, 
 	return 1, nil
 }
 
+func (s *flakyStore) DeletePublished(context.Context, time.Time, int) (int, error) { return 0, nil }
+
 type nopPublisher struct{}
 
 func (nopPublisher) Publish(context.Context, application.OutboxEvent) error { return nil }

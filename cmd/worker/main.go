@@ -14,6 +14,7 @@ import (
 
 	"payment-processing-platform/internal/application"
 	"payment-processing-platform/internal/config"
+	"payment-processing-platform/internal/infrastructure/observability"
 	"payment-processing-platform/internal/infrastructure/postgres"
 	"payment-processing-platform/internal/infrastructure/provider"
 	"payment-processing-platform/internal/infrastructure/queue"
@@ -21,8 +22,9 @@ import (
 )
 
 func main() {
+	observability.SetupLogger("worker")
 	if err := run(); err != nil {
-		slog.Error("worker stopped", "err", err)
+		slog.Error("worker stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -79,8 +81,17 @@ func run() error {
 		return fmt.Errorf("WORKER_MAX_ATTEMPTS (%d) must be lower than the queue's maxReceiveCount (%d)", maxAttempts, maxReceive)
 	}
 
-	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.UUIDv7{}, system.Clock{}, maxAttempts)
-	consumer := application.NewConsumer(uc, q, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default())
+	reg := observability.NewRegistry()
+	metrics := observability.NewWorkerMetrics(reg)
+	observability.ServeAdmin(ctx, config.String("METRICS_ADDR", ":9100"), reg, func(ctx context.Context) error {
+		if err := pool.Ping(ctx); err != nil {
+			return err
+		}
+		return q.Ping(ctx)
+	})
+
+	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.UUIDv7{}, system.Clock{}, maxAttempts).WithMetrics(metrics)
+	consumer := application.NewConsumer(uc, q, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default()).WithMetrics(metrics)
 	slog.Info("worker started", "max_attempts", maxAttempts, "queue_max_receive_count", maxReceive,
 		"backoff_base", backoffBase, "backoff_max", backoffMax, "provider_latency", latency)
 
@@ -88,7 +99,7 @@ func run() error {
 		msgs, err := q.Receive(ctx, 10, 10)
 		if err != nil {
 			if ctx.Err() == nil {
-				slog.Error("receive failed", "err", err)
+				slog.Error("receive failed", "error", err)
 				select {
 				case <-ctx.Done():
 				case <-time.After(time.Second):
