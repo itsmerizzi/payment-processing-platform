@@ -70,7 +70,7 @@ export const options = {
       timeUnit: '1s',
       // The ramp lasts DURATION too; the probe ends with the load.
       duration: `${DURATION}s`,
-      preAllocatedVUs: PROBE_RATE * 10,
+      preAllocatedVUs: PROBE_RATE * 30,
       maxVUs: PROBE_RATE * 40,
     },
   },

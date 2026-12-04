@@ -37,7 +37,7 @@ prom() { # instant query -> first value
 queue() { # visible and in-flight messages of the payments queue
 	curl -s "$SQS?Action=GetQueueAttributes&AttributeName.1=All" | tr -d '\n' |
 		grep -oE "<Name>ApproximateNumberOfMessages(NotVisible)?</Name>[[:space:]]*<Value>[0-9]+" |
-		sed -E 's/.*<Value>//' | paste -sd' ' -
+		sed -E "s/<Name>([A-Za-z]+)<\/Name>.*<Value>/\1 /" | sort | awk "{print \$2}" | paste -sd" " -
 }
 
 sampler() {
@@ -82,7 +82,7 @@ docker run --rm --user "$(id -u)" --network "${PROJECT}_default" \
 	-e API_KEY="$key" -e API_URL=http://api:8080 -e CALLBACK_URL="${CALLBACK_URL-http://webhook-receiver:9000/webhooks}" \
 	-e SCENARIO="$SCENARIO" -e RATE="$RATE" -e DURATION="$DURATION" -e RUN_ID="$NAME" \
 	-e MAX_VUS -e PROBE_RATE -e P95_MS -e E2E_P95_S \
-	"$K6_IMAGE" run --summary-export=/out/k6-summary.json /scripts/payments.js 2>&1 | tee "$OUT/k6.txt"
+	"$K6_IMAGE" run --quiet --summary-export=/out/k6-summary.json /scripts/payments.js 2>&1 | tee "$OUT/k6.txt"
 k6_rc=${PIPESTATUS[0]}
 load_end=$(date +%s)
 
