@@ -67,9 +67,9 @@ func TestSenderSignsAndKeepsEventID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := NewSender("secret", time.Second)
+	s := NewSender(time.Second)
 	s.Now = func() time.Time { return now }
-	d := application.WebhookDelivery{ID: "evt-1", URL: srv.URL, Payload: []byte(`{"a":1}`)}
+	d := application.WebhookDelivery{ID: "evt-1", Secret: "secret", URL: srv.URL, Payload: []byte(`{"a":1}`)}
 	status, err := s.Send(context.Background(), d)
 	if err != nil || status != http.StatusAccepted {
 		t.Fatalf("status=%d err=%v", status, err)
@@ -90,7 +90,7 @@ func TestSenderDoesNotFollowRedirects(t *testing.T) {
 	srv := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
 	defer srv.Close()
 
-	status, err := NewSender("s", time.Second).Send(context.Background(), application.WebhookDelivery{URL: srv.URL, Payload: []byte("{}")})
+	status, err := NewSender(time.Second).Send(context.Background(), application.WebhookDelivery{URL: srv.URL, Payload: []byte("{}")})
 	if err != nil || status != http.StatusFound {
 		t.Fatalf("status=%d err=%v", status, err)
 	}
@@ -102,7 +102,7 @@ func TestSenderTimeout(t *testing.T) {
 	defer srv.Close()
 	defer close(block)
 
-	if _, err := NewSender("s", 50*time.Millisecond).Send(context.Background(), application.WebhookDelivery{URL: srv.URL, Payload: []byte("{}")}); err == nil {
+	if _, err := NewSender(50*time.Millisecond).Send(context.Background(), application.WebhookDelivery{URL: srv.URL, Payload: []byte("{}")}); err == nil {
 		t.Fatal("want a timeout error")
 	}
 }

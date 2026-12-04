@@ -52,9 +52,11 @@ func run() error {
 	reg := observability.NewRegistry()
 	metrics := observability.NewAPIMetrics(reg)
 	repo := postgres.NewRepository(pool)
+	merchants := postgres.NewMerchants(pool)
 	api := apihttp.NewHandler(
 		application.NewCreatePayment(repo, system.UUIDv7{}, system.Clock{}),
 		application.NewGetPayment(repo),
+		merchants,
 		apihttp.WithMetrics(metrics),
 		apihttp.WithReadiness(pool.Ping),
 	)

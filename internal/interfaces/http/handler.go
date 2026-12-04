@@ -29,14 +29,15 @@ func WithMetrics(m Metrics) Option { return func(h *Handler) { h.metrics = m } }
 // WithReadiness sets the check behind /readyz (e.g. a database ping).
 func WithReadiness(f func(context.Context) error) Option { return func(h *Handler) { h.ready = f } }
 
-func NewHandler(create *application.CreatePayment, get *application.GetPayment, opts ...Option) http.Handler {
+// NewHandler serves /payments* behind API-key authentication; the probes stay open.
+func NewHandler(create *application.CreatePayment, get *application.GetPayment, auth application.Authenticator, opts ...Option) http.Handler {
 	h := &Handler{create: create, get: get, metrics: nopMetrics{}}
 	for _, o := range opts {
 		o(h)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /payments", h.createPayment)
-	mux.HandleFunc("GET /payments/{id}", h.getPayment)
+	mux.HandleFunc("POST /payments", requireAuth(auth, h.createPayment))
+	mux.HandleFunc("GET /payments/{id}", requireAuth(auth, h.getPayment))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /readyz", h.readyz)
 	return mux
@@ -85,6 +86,7 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, created, err := h.create.Execute(r.Context(), application.CreatePaymentInput{
+		MerchantID:     merchantID(r.Context()),
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		AmountCents:    req.Amount,
 		Currency:       req.Currency,
@@ -115,7 +117,7 @@ func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id", "id must be a UUID")
 		return
 	}
-	p, err := h.get.Execute(r.Context(), id)
+	p, err := h.get.Execute(r.Context(), merchantID(r.Context()), id)
 	if err != nil {
 		handleError(w, r, err)
 		return

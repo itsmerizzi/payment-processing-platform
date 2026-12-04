@@ -37,12 +37,14 @@ func (w *Webhooks) ProcessDue(ctx context.Context, now time.Time, limit int, han
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, payment_id::text, event_type, url, payload, attempts, next_attempt_at
-		FROM webhook_deliveries
-		WHERE status = 'pending' AND next_attempt_at <= $1
-		ORDER BY next_attempt_at, id
+		SELECT d.id::text, d.payment_id::text, d.event_type, d.url, d.payload, d.attempts, d.next_attempt_at, m.webhook_secret
+		FROM webhook_deliveries d
+		JOIN payments p ON p.id = d.payment_id
+		JOIN merchants m ON m.id = p.merchant_id
+		WHERE d.status = 'pending' AND d.next_attempt_at <= $1
+		ORDER BY d.next_attempt_at, d.id
 		LIMIT $2
-		FOR UPDATE SKIP LOCKED`, now, limit)
+		FOR UPDATE OF d SKIP LOCKED`, now, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -50,7 +52,7 @@ func (w *Webhooks) ProcessDue(ctx context.Context, now time.Time, limit int, han
 	for rows.Next() {
 		var d application.WebhookDelivery
 		var payload string
-		if err := rows.Scan(&d.ID, &d.PaymentID, &d.Type, &d.URL, &payload, &d.Attempts, &d.NextAttemptAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.PaymentID, &d.Type, &d.URL, &payload, &d.Attempts, &d.NextAttemptAt, &d.Secret); err != nil {
 			rows.Close()
 			return 0, err
 		}

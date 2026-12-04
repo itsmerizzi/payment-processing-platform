@@ -16,11 +16,19 @@ import (
 func newServer() http.Handler {
 	repo := fakes.NewRepo()
 	clock := fakes.FixedClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	return apihttp.NewHandler(application.NewCreatePayment(repo, &fakes.SeqIDs{}, clock), application.NewGetPayment(repo))
+	return apihttp.NewHandler(application.NewCreatePayment(repo, &fakes.SeqIDs{}, clock), application.NewGetPayment(repo), fakeAuth{})
 }
 
+// do calls the API as merchant "a".
 func do(h http.Handler, method, path, key, body string) *httptest.ResponseRecorder {
+	return doAs(h, "Bearer key-a", method, path, key, body)
+}
+
+func doAs(h http.Handler, authorization, method, path, key, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
@@ -131,7 +139,7 @@ func TestGetExistingPayment(t *testing.T) {
 	repo := fakes.NewRepo()
 	clock := fakes.FixedClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ids := uuidIDs{}
-	h := apihttp.NewHandler(application.NewCreatePayment(repo, ids, clock), application.NewGetPayment(repo))
+	h := apihttp.NewHandler(application.NewCreatePayment(repo, ids, clock), application.NewGetPayment(repo), fakeAuth{})
 
 	var created struct{ ID string }
 	rec := do(h, "POST", "/payments", "k", `{"amount":500,"currency":"usd"}`)

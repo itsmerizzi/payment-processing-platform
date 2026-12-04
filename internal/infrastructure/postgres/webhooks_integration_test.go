@@ -31,7 +31,7 @@ func seedFinal(t *testing.T, repo *Repository, url string) (*domain.Payment, app
 	ctx := context.Background()
 	p := newPayment(t)
 	p.CallbackURL = url
-	if _, _, created, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil || !created {
+	if _, _, created, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil || !created {
 		t.Fatalf("created=%v err=%v", created, err)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -91,7 +91,7 @@ func TestFinalizeWritesStateAndDeliveryTogether(t *testing.T) {
 	ctx := context.Background()
 	p, d := seedFinal(t, repo, "http://receiver.test/hook")
 
-	got, err := repo.Get(ctx, p.ID)
+	got, err := repo.GetByID(ctx, p.ID)
 	if err != nil || got.Status != domain.StatusApproved || got.CallbackURL != "http://receiver.test/hook" {
 		t.Fatalf("payment = %+v err=%v", got, err)
 	}
@@ -105,7 +105,7 @@ func TestFinalizeWritesStateAndDeliveryTogether(t *testing.T) {
 func TestCreateWithoutCallbackStoresNull(t *testing.T) {
 	repo, pool := newRepo(t)
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(context.Background(), p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(context.Background(), testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 	var isNull bool
@@ -120,7 +120,7 @@ func TestFinalizeIsAtomicWithDelivery(t *testing.T) {
 	ctx := context.Background()
 	p := newPayment(t)
 	p.CallbackURL = "http://receiver.test/hook"
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -155,7 +155,7 @@ func TestFinalizeIsAtomicWithDelivery(t *testing.T) {
 		t.Fatal("want the trigger's error")
 	}
 	drop()
-	if got, _ := repo.Get(ctx, p.ID); got.Status != domain.StatusProcessing {
+	if got, _ := repo.GetByID(ctx, p.ID); got.Status != domain.StatusProcessing {
 		t.Fatalf("status = %s, want PROCESSING (rolled back)", got.Status)
 	}
 	if n := countFor(t, pool, p.ID); n != 0 {
@@ -193,7 +193,7 @@ func TestReprocessingDoesNotDuplicateDelivery(t *testing.T) {
 }
 
 func newDispatcher(pool *pgxpool.Pool, maxAttempts int, backoffBase time.Duration) *application.DispatchWebhooks {
-	return application.NewDispatchWebhooks(NewWebhooks(pool), webhook.NewSender(testSecret, 2*time.Second), system.Clock{},
+	return application.NewDispatchWebhooks(NewWebhooks(pool), webhook.NewSender(2*time.Second), system.Clock{},
 		application.Backoff{Base: backoffBase, Max: backoffBase}, maxAttempts, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 

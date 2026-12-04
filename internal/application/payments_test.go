@@ -21,7 +21,7 @@ func setup() (*application.CreatePayment, *application.GetPayment, *fakes.Repo) 
 func TestCreatePayment(t *testing.T) {
 	ctx := context.Background()
 	create, get, repo := setup()
-	in := application.CreatePaymentInput{IdempotencyKey: "k1", AmountCents: 1000, Currency: "BRL"}
+	in := application.CreatePaymentInput{MerchantID: "m1", IdempotencyKey: "k1", AmountCents: 1000, Currency: "BRL"}
 
 	p, created, err := create.Execute(ctx, in)
 	if err != nil || !created || p.Status != domain.StatusPending {
@@ -58,14 +58,32 @@ func TestCreatePayment(t *testing.T) {
 	})
 
 	t.Run("get", func(t *testing.T) {
-		got, err := get.Execute(ctx, p.ID)
+		got, err := get.Execute(ctx, "m1", p.ID)
 		if err != nil || got.ID != p.ID {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
-		if _, err := get.Execute(ctx, "missing"); !errors.Is(err, application.ErrNotFound) {
+		if _, err := get.Execute(ctx, "m1", "missing"); !errors.Is(err, application.ErrNotFound) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestPaymentsAreScopedByMerchant(t *testing.T) {
+	ctx := context.Background()
+	create, get, repo := setup()
+	in := application.CreatePaymentInput{MerchantID: "a", IdempotencyKey: "same-key", AmountCents: 1000, Currency: "BRL"}
+	pa, createdA, errA := create.Execute(ctx, in)
+	in.MerchantID = "b"
+	pb, createdB, errB := create.Execute(ctx, in)
+	if errA != nil || errB != nil || !createdA || !createdB || pa.ID == pb.ID || repo.Len() != 2 {
+		t.Fatalf("same key in two merchants must create two payments: %v %v %v %v", pa, pb, errA, errB)
+	}
+	if _, err := get.Execute(ctx, "b", pa.ID); !errors.Is(err, application.ErrNotFound) {
+		t.Fatalf("merchant b reading a's payment: err = %v, want ErrNotFound", err)
+	}
+	if got, err := get.Execute(ctx, "a", pa.ID); err != nil || got.ID != pa.ID {
+		t.Fatalf("owner read: %+v %v", got, err)
+	}
 }
 
 func TestCreatePaymentValidation(t *testing.T) {
@@ -75,10 +93,10 @@ func TestCreatePaymentValidation(t *testing.T) {
 		in   application.CreatePaymentInput
 		want error
 	}{
-		{"empty key", application.CreatePaymentInput{"", 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
-		{"long key", application.CreatePaymentInput{strings.Repeat("a", 256), 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
-		{"zero amount", application.CreatePaymentInput{"k", 0, "BRL", ""}, domain.ErrInvalidAmount},
-		{"bad currency", application.CreatePaymentInput{"k", 100, "XX", ""}, domain.ErrInvalidCurrency},
+		{"empty key", application.CreatePaymentInput{"m1", "", 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
+		{"long key", application.CreatePaymentInput{"m1", strings.Repeat("a", 256), 100, "BRL", ""}, application.ErrInvalidIdempotencyKey},
+		{"zero amount", application.CreatePaymentInput{"m1", "k", 0, "BRL", ""}, domain.ErrInvalidAmount},
+		{"bad currency", application.CreatePaymentInput{"m1", "k", 100, "XX", ""}, domain.ErrInvalidCurrency},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

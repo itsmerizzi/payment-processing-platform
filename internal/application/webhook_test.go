@@ -133,7 +133,7 @@ func TestWorkerRecordsWebhookWithFinalState(t *testing.T) {
 			clock := fakes.FixedClock(t0)
 			ids := &fakes.SeqIDs{}
 			p, _, err := application.NewCreatePayment(repo, ids, clock).Execute(context.Background(),
-				application.CreatePaymentInput{IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: tc.callback})
+				application.CreatePaymentInput{MerchantID: "m1", IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: tc.callback})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +176,7 @@ func TestWorkerDuplicateMessageDoesNotDuplicateWebhook(t *testing.T) {
 	clock := fakes.FixedClock(t0)
 	ids := &fakes.SeqIDs{}
 	p, _, _ := application.NewCreatePayment(repo, ids, clock).Execute(context.Background(),
-		application.CreatePaymentInput{IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: "http://cb/x"})
+		application.CreatePaymentInput{MerchantID: "m1", IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: "http://cb/x"})
 	uc := application.NewProcessPayment(repo, &fakes.Provider{Result: application.ProviderApproved}, ids, clock, maxAttempts)
 	for i := 1; i <= 3; i++ {
 		if err := uc.Execute(context.Background(), msg(p.ID, i)); err != nil {
@@ -190,7 +190,7 @@ func TestWorkerDuplicateMessageDoesNotDuplicateWebhook(t *testing.T) {
 
 func TestCallbackURLEntersIdempotencyHash(t *testing.T) {
 	create, _, _ := setup()
-	in := application.CreatePaymentInput{IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: "http://a/x"}
+	in := application.CreatePaymentInput{MerchantID: "m1", IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL", CallbackURL: "http://a/x"}
 	if _, created, err := create.Execute(context.Background(), in); err != nil || !created {
 		t.Fatalf("created=%v err=%v", created, err)
 	}

@@ -18,6 +18,9 @@ import (
 	"payment-processing-platform/internal/domain"
 )
 
+// testMerchant owns the payments the tests create; its webhook secret is testSecret.
+const testMerchant = "0190a1b2-0000-7000-8000-000000000001"
+
 func newRepo(t *testing.T) (*Repository, *pgxpool.Pool) {
 	t.Helper()
 	url := os.Getenv("DATABASE_URL")
@@ -39,7 +42,10 @@ func newRepo(t *testing.T) (*Repository, *pgxpool.Pool) {
 	if !strings.HasSuffix(db, "_test") {
 		t.Fatalf("refusing to run against database %q: the name must end in _test", db)
 	}
-	if _, err := pool.Exec(context.Background(), `TRUNCATE payments, outbox, webhook_deliveries`); err != nil {
+	if _, err := pool.Exec(context.Background(), `TRUNCATE payments, outbox, webhook_deliveries, api_keys, merchants`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO merchants (id, name, webhook_secret, created_at) VALUES ($1, $2, $3, now())`, testMerchant, "test", testSecret); err != nil {
 		t.Fatal(err)
 	}
 	return NewRepository(pool), pool
@@ -64,18 +70,18 @@ func TestCreateAndGet(t *testing.T) {
 	key := uuid.NewString()
 	p := newPayment(t)
 
-	stored, hash, created, err := repo.CreateIdempotent(ctx, p, key, "h1")
+	stored, hash, created, err := repo.CreateIdempotent(ctx, testMerchant, p, key, "h1")
 	if err != nil || !created || hash != "h1" || stored.ID != p.ID {
 		t.Fatalf("stored=%+v hash=%q created=%v err=%v", stored, hash, created, err)
 	}
 
 	// Same key again with another payment: the original comes back.
-	stored, hash, created, err = repo.CreateIdempotent(ctx, newPayment(t), key, "h2")
+	stored, hash, created, err = repo.CreateIdempotent(ctx, testMerchant, newPayment(t), key, "h2")
 	if err != nil || created || hash != "h1" || stored.ID != p.ID {
 		t.Fatalf("replay: stored=%+v hash=%q created=%v err=%v", stored, hash, created, err)
 	}
 
-	got, err := repo.Get(ctx, p.ID)
+	got, err := repo.GetByID(ctx, p.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +90,7 @@ func TestCreateAndGet(t *testing.T) {
 	}
 
 	missing, _ := uuid.NewV7()
-	if _, err := repo.Get(ctx, missing.String()); !errors.Is(err, application.ErrNotFound) {
+	if _, err := repo.GetByID(ctx, missing.String()); !errors.Is(err, application.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -103,7 +109,7 @@ func TestConcurrentSameKeyCreatesOne(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stored, _, created, err := repo.CreateIdempotent(ctx, newPayment(t), key, "h")
+			stored, _, created, err := repo.CreateIdempotent(ctx, testMerchant, newPayment(t), key, "h")
 			errs[i], createdFlags[i] = err, created
 			if err == nil {
 				ids[i] = stored.ID

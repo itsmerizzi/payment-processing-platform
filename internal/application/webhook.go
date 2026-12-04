@@ -23,6 +23,7 @@ type WebhookDelivery struct {
 	PaymentID     string
 	Type          string
 	URL           string
+	Secret        string // the owning merchant's webhook secret; read by the store, never logged
 	Payload       []byte
 	Attempts      int
 	NextAttemptAt time.Time

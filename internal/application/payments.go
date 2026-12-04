@@ -12,6 +12,7 @@ import (
 const maxIdempotencyKeyLen = 255
 
 type CreatePaymentInput struct {
+	MerchantID     string
 	IdempotencyKey string
 	AmountCents    int64
 	Currency       string
@@ -52,7 +53,7 @@ func (uc *CreatePayment) Execute(ctx context.Context, in CreatePaymentInput) (*d
 	sum := sha256.Sum256([]byte(input))
 	hash := hex.EncodeToString(sum[:])
 
-	stored, storedHash, created, err := uc.repo.CreateIdempotent(ctx, p, in.IdempotencyKey, hash)
+	stored, storedHash, created, err := uc.repo.CreateIdempotent(ctx, in.MerchantID, p, in.IdempotencyKey, hash)
 	if err != nil {
 		return nil, false, err
 	}
@@ -70,6 +71,6 @@ func NewGetPayment(repo PaymentRepository) *GetPayment {
 	return &GetPayment{repo: repo}
 }
 
-func (uc *GetPayment) Execute(ctx context.Context, id string) (*domain.Payment, error) {
-	return uc.repo.Get(ctx, id)
+func (uc *GetPayment) Execute(ctx context.Context, merchantID, id string) (*domain.Payment, error) {
+	return uc.repo.Get(ctx, merchantID, id)
 }

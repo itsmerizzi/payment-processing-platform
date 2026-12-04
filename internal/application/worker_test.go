@@ -20,7 +20,7 @@ func workerSetup(t *testing.T, prov *fakes.Provider) (*application.ProcessPaymen
 	repo := fakes.NewRepo()
 	clock := fakes.FixedClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	create := application.NewCreatePayment(repo, &fakes.SeqIDs{}, clock)
-	p, _, err := create.Execute(context.Background(), application.CreatePaymentInput{IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL"})
+	p, _, err := create.Execute(context.Background(), application.CreatePaymentInput{MerchantID: "m1", IdempotencyKey: "k", AmountCents: 1000, Currency: "BRL"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func msg(id string, receiveCount int) application.Message {
 
 func statusOf(t *testing.T, repo *fakes.Repo, id string) domain.Status {
 	t.Helper()
-	p, err := repo.Get(context.Background(), id)
+	p, err := repo.GetByID(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
