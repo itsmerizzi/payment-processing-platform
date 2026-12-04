@@ -78,7 +78,7 @@ export const options = {
     'http_req_failed{type:load}': ['rate<0.01'],
     'http_req_duration{type:load,name:create}': [`p(95)<${P95_MS}`],
     // k6 could not start iterations (not enough VUs): the system is saturated.
-    dropped_iterations: ['count==0'],
+    'dropped_iterations{scenario:load}': ['count==0'],
     e2e_final_seconds: [`p(95)<${E2E_P95_S * 1000}`],
     e2e_timeouts: ['count==0'],
   },
