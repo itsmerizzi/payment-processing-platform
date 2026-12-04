@@ -101,7 +101,6 @@ services:
     command: ["webhook-dispatcher"]
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}?sslmode=disable
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
       WEBHOOK_POLL_INTERVAL: ${WEBHOOK_POLL_INTERVAL:-500ms}
       WEBHOOK_BATCH_SIZE: ${WEBHOOK_BATCH_SIZE:-10}
       WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-8}
@@ -122,7 +121,7 @@ services:
     <<: *app
     command: ["webhook-receiver"]
     environment:
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret}
+      WEBHOOK_SECRETS: ${WEBHOOK_SECRETS:-dev=dev-webhook-secret}
       WEBHOOK_RECEIVER_FAIL_FIRST: ${WEBHOOK_RECEIVER_FAIL_FIRST:-0}
       WEBHOOK_TOLERANCE: ${WEBHOOK_TOLERANCE:-5m}
       LOG_LEVEL: ${LOG_LEVEL:-info}

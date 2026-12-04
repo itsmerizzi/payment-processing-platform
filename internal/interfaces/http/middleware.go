@@ -75,7 +75,8 @@ func Middleware(next http.Handler, log *slog.Logger, m Metrics) http.Handler {
 		}
 		w.Header().Set(HeaderRequestID, id)
 		rl := log.With("request_id", id)
-		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, rl))
+		info := &reqInfo{}
+		r = r.WithContext(context.WithValue(context.WithValue(r.Context(), ctxKey{}, rl), infoKey{}, info))
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 
 		start := time.Now()
@@ -89,6 +90,9 @@ func Middleware(next http.Handler, log *slog.Logger, m Metrics) http.Handler {
 			route = p
 		}
 		attrs := []any{"method", r.Method, "route", route, "status", sw.status, "duration_ms", took.Milliseconds()}
+		if info.merchantID != "" {
+			attrs = append(attrs, "merchant_id", info.merchantID, "key_prefix", info.keyPrefix)
+		}
 		if id := r.PathValue("id"); id != "" {
 			attrs = append(attrs, "payment_id", id)
 		}

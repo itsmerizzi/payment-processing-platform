@@ -18,28 +18,41 @@ type entry struct {
 
 type Repo struct {
 	mu    sync.Mutex
-	byKey map[string]entry
+	byKey map[[2]string]entry // (merchant, idempotency key)
 	byID  map[string]*domain.Payment
+	owner map[string]string // payment id -> merchant id
 
 	Deliveries []application.WebhookDelivery // recorded by Finalize
 }
 
 func NewRepo() *Repo {
-	return &Repo{byKey: map[string]entry{}, byID: map[string]*domain.Payment{}}
+	return &Repo{byKey: map[[2]string]entry{}, byID: map[string]*domain.Payment{}, owner: map[string]string{}}
 }
 
-func (r *Repo) CreateIdempotent(_ context.Context, p *domain.Payment, key, hash string) (*domain.Payment, string, bool, error) {
+func (r *Repo) CreateIdempotent(_ context.Context, merchantID string, p *domain.Payment, key, hash string) (*domain.Payment, string, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.byKey[key]; ok {
+	if e, ok := r.byKey[[2]string{merchantID, key}]; ok {
 		return e.p, e.hash, false, nil
 	}
-	r.byKey[key] = entry{p, hash}
+	r.byKey[[2]string{merchantID, key}] = entry{p, hash}
+	r.owner[p.ID] = merchantID
 	r.byID[p.ID] = p
 	return p, hash, true, nil
 }
 
-func (r *Repo) Get(_ context.Context, id string) (*domain.Payment, error) {
+// Get hides payments of other merchants, like the database implementation.
+func (r *Repo) Get(ctx context.Context, merchantID, id string) (*domain.Payment, error) {
+	r.mu.Lock()
+	own := r.owner[id]
+	r.mu.Unlock()
+	if own != merchantID {
+		return nil, application.ErrNotFound
+	}
+	return r.GetByID(ctx, id)
+}
+
+func (r *Repo) GetByID(_ context.Context, id string) (*domain.Payment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p, ok := r.byID[id]; ok {

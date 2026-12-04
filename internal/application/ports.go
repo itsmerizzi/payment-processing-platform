@@ -16,12 +16,16 @@ var (
 )
 
 type PaymentRepository interface {
-	// CreateIdempotent stores p under key. If the key already exists nothing is
+	// CreateIdempotent stores p for the merchant under key (keys are scoped by merchant:
+	// two merchants may use the same one). If the key already exists nothing is
 	// written: the stored payment and its request hash come back with created=false.
 	// It must be safe under concurrent calls with the same key.
-	CreateIdempotent(ctx context.Context, p *domain.Payment, key, requestHash string) (stored *domain.Payment, storedHash string, created bool, err error)
-	// Get returns ErrNotFound when the payment does not exist.
-	Get(ctx context.Context, id string) (*domain.Payment, error)
+	CreateIdempotent(ctx context.Context, merchantID string, p *domain.Payment, key, requestHash string) (stored *domain.Payment, storedHash string, created bool, err error)
+	// Get returns ErrNotFound when the payment does not exist or belongs to
+	// another merchant (the caller must not learn which).
+	Get(ctx context.Context, merchantID, id string) (*domain.Payment, error)
+	// GetByID is Get without the merchant check, for the background processes.
+	GetByID(ctx context.Context, id string) (*domain.Payment, error)
 	// UpdateStatus persists p's status and UpdatedAt only if the stored status
 	// is still `from` (compare-and-set). It returns false when another writer
 	// got there first, and then nothing is changed.

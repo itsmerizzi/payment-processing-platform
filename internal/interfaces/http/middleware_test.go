@@ -30,7 +30,7 @@ func (r *recorder) IdempotencyConflict() { r.conflicts++ }
 func instrumented(rec *recorder, ready func(context.Context) error) (http.Handler, *bytes.Buffer) {
 	repo := fakes.NewRepo()
 	clock := fakes.FixedClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	api := apihttp.NewHandler(application.NewCreatePayment(repo, &fakes.SeqIDs{}, clock), application.NewGetPayment(repo),
+	api := apihttp.NewHandler(application.NewCreatePayment(repo, &fakes.SeqIDs{}, clock), application.NewGetPayment(repo), fakeAuth{},
 		apihttp.WithMetrics(rec), apihttp.WithReadiness(ready))
 	logs := &bytes.Buffer{}
 	return apihttp.Middleware(api, slog.New(slog.NewJSONHandler(logs, nil)), rec), logs
@@ -41,6 +41,7 @@ func TestMiddlewareRequestID(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/payments/not-a-uuid", nil)
 	req.Header.Set("X-Request-Id", "abc-123")
+	req.Header.Set("Authorization", "Bearer key-a")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if got := rec.Header().Get("X-Request-Id"); got != "abc-123" {

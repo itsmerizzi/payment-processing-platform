@@ -43,7 +43,7 @@ func TestCreateWritesOutboxEventOnce(t *testing.T) {
 	key := uuid.NewString()
 	p := newPayment(t)
 
-	if _, _, created, err := repo.CreateIdempotent(ctx, p, key, "h"); err != nil || !created {
+	if _, _, created, err := repo.CreateIdempotent(ctx, testMerchant, p, key, "h"); err != nil || !created {
 		t.Fatalf("created=%v err=%v", created, err)
 	}
 	var typ, payload string
@@ -55,7 +55,7 @@ func TestCreateWritesOutboxEventOnce(t *testing.T) {
 	}
 
 	// Replay with the same key: no new payment, no new event.
-	if _, _, created, err := repo.CreateIdempotent(ctx, newPayment(t), key, "h"); err != nil || created {
+	if _, _, created, err := repo.CreateIdempotent(ctx, testMerchant, newPayment(t), key, "h"); err != nil || created {
 		t.Fatalf("replay created=%v err=%v", created, err)
 	}
 	if n := outboxCount(t, pool, p.ID); n != 1 {
@@ -87,11 +87,11 @@ func TestCreateIsAtomicWithOutbox(t *testing.T) {
 	t.Cleanup(drop)
 
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err == nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err == nil {
 		t.Fatal("want error from the failing outbox insert")
 	}
 	drop()
-	if _, err := repo.Get(ctx, p.ID); !errors.Is(err, application.ErrNotFound) {
+	if _, err := repo.GetByID(ctx, p.ID); !errors.Is(err, application.ErrNotFound) {
 		t.Fatalf("payment survived the rollback: err = %v", err)
 	}
 }
@@ -100,13 +100,13 @@ func TestUpdateStatusIsConditional(t *testing.T) {
 	repo, _ := newRepo(t)
 	ctx := context.Background()
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Two workers read PENDING; the first one wins.
-	w1, _ := repo.Get(ctx, p.ID)
-	w2, _ := repo.Get(ctx, p.ID)
+	w1, _ := repo.GetByID(ctx, p.ID)
+	w2, _ := repo.GetByID(ctx, p.ID)
 	now := time.Now().UTC()
 	if err := w1.StartProcessing(now); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestUpdateStatusIsConditional(t *testing.T) {
 	if ok, err := repo.UpdateStatus(ctx, w2, domain.StatusPending); err != nil || ok {
 		t.Fatalf("w2 ok=%v err=%v, want ok=false", ok, err)
 	}
-	got, _ := repo.Get(ctx, p.ID)
+	got, _ := repo.GetByID(ctx, p.ID)
 	if got.Status != domain.StatusApproved {
 		t.Fatalf("status = %s, want APPROVED", got.Status)
 	}
@@ -143,7 +143,7 @@ func TestPublishPendingMarksPublishedAt(t *testing.T) {
 	outbox, repo, pool := newOutbox(t)
 	ctx := context.Background()
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,7 +182,7 @@ func TestPublishPendingKeepsEventWhenPublishFails(t *testing.T) {
 	outbox, repo, pool := newOutbox(t)
 	ctx := context.Background()
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 	boom := errors.New("queue down")
@@ -217,7 +217,7 @@ func TestPublisherRetriesUntilQueueRecovers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 	pub := &flakyPublisher{}
@@ -248,7 +248,7 @@ func TestDeletePublishedKeepsRecentAndPending(t *testing.T) {
 	var old, recent, pending []string
 	for i := 0; i < 5; i++ {
 		p := newPayment(t)
-		if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+		if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 			t.Fatal(err)
 		}
 		switch {
@@ -290,7 +290,7 @@ func TestPublisherRunDeletesOldPublishedEvents(t *testing.T) {
 	defer cancel()
 	oldP, newP := newPayment(t), newPayment(t)
 	for _, p := range []*domain.Payment{oldP, newP} {
-		if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+		if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,7 +329,7 @@ func TestPublishPendingSkipsLockedRows(t *testing.T) {
 	outbox, repo, _ := newOutbox(t)
 	ctx := context.Background()
 	p := newPayment(t)
-	if _, _, _, err := repo.CreateIdempotent(ctx, p, uuid.NewString(), "h"); err != nil {
+	if _, _, _, err := repo.CreateIdempotent(ctx, testMerchant, p, uuid.NewString(), "h"); err != nil {
 		t.Fatal(err)
 	}
 

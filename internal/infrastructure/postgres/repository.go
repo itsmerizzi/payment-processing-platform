@@ -38,11 +38,11 @@ func scan(row pgx.Row, extra ...any) (*domain.Payment, error) {
 	return &p, nil
 }
 
-// CreateIdempotent relies on the UNIQUE constraint on idempotency_key: concurrent
+// CreateIdempotent relies on the UNIQUE constraint on (merchant_id, idempotency_key): concurrent
 // inserts with the same key serialize in the database and only one inserts a row.
 // The payment.created outbox event is written in the same transaction, and only
 // when this call created the payment.
-func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, key, requestHash string) (*domain.Payment, string, bool, error) {
+func (r *Repository) CreateIdempotent(ctx context.Context, merchantID string, p *domain.Payment, key, requestHash string) (*domain.Payment, string, bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, "", false, err
@@ -50,10 +50,10 @@ func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, ke
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO payments (id, idempotency_key, request_hash, amount_cents, currency, status, callback_url, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9)
-		ON CONFLICT (idempotency_key) DO NOTHING`,
-		p.ID, key, requestHash, p.AmountCents, p.Currency, string(p.Status), p.CallbackURL, p.CreatedAt, p.UpdatedAt)
+		INSERT INTO payments (id, merchant_id, idempotency_key, request_hash, amount_cents, currency, status, callback_url, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10)
+		ON CONFLICT (merchant_id, idempotency_key) DO NOTHING`,
+		p.ID, merchantID, key, requestHash, p.AmountCents, p.Currency, string(p.Status), p.CallbackURL, p.CreatedAt, p.UpdatedAt)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -75,7 +75,7 @@ func (r *Repository) CreateIdempotent(ctx context.Context, p *domain.Payment, ke
 	}
 	var storedHash string
 	stored, err := scan(tx.QueryRow(ctx,
-		`SELECT `+selectCols+`, request_hash FROM payments WHERE idempotency_key = $1`, key), &storedHash)
+		`SELECT `+selectCols+`, request_hash FROM payments WHERE merchant_id = $1 AND idempotency_key = $2`, merchantID, key), &storedHash)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -115,8 +115,17 @@ func (r *Repository) Finalize(ctx context.Context, p *domain.Payment, from domai
 	return true, tx.Commit(ctx)
 }
 
-func (r *Repository) Get(ctx context.Context, id string) (*domain.Payment, error) {
-	p, err := scan(r.pool.QueryRow(ctx, `SELECT `+selectCols+` FROM payments WHERE id = $1`, id))
+// Get hides payments of other merchants behind ErrNotFound.
+func (r *Repository) Get(ctx context.Context, merchantID, id string) (*domain.Payment, error) {
+	return r.get(ctx, `SELECT `+selectCols+` FROM payments WHERE id = $1 AND merchant_id = $2`, id, merchantID)
+}
+
+func (r *Repository) GetByID(ctx context.Context, id string) (*domain.Payment, error) {
+	return r.get(ctx, `SELECT `+selectCols+` FROM payments WHERE id = $1`, id)
+}
+
+func (r *Repository) get(ctx context.Context, query string, args ...any) (*domain.Payment, error) {
+	p, err := scan(r.pool.QueryRow(ctx, query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, application.ErrNotFound
 	}

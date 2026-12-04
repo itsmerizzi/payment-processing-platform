@@ -32,10 +32,6 @@ func run() error {
 	if dbURL == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	secret := os.Getenv("WEBHOOK_SECRET")
-	if secret == "" {
-		return errors.New("WEBHOOK_SECRET is required")
-	}
 	interval, err := config.Duration("WEBHOOK_POLL_INTERVAL", time.Second)
 	if err != nil {
 		return err
@@ -78,7 +74,7 @@ func run() error {
 	observability.PendingGauge(reg, "webhook_deliveries_pending", "Webhook deliveries waiting to be sent.", store.CountPending)
 	observability.ServeAdmin(ctx, config.String("METRICS_ADDR", ":9100"), reg, pool.Ping)
 
-	uc := application.NewDispatchWebhooks(store, webhook.NewSender(secret, timeout), system.Clock{},
+	uc := application.NewDispatchWebhooks(store, webhook.NewSender(timeout), system.Clock{},
 		application.Backoff{Base: backoffBase, Max: backoffMax}, maxAttempts, batch, slog.Default()).
 		WithMetrics(observability.NewWebhookMetrics(reg))
 	slog.Info("webhook dispatcher started", "interval", interval, "batch", batch, "max_attempts", maxAttempts,

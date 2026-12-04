@@ -52,7 +52,7 @@ func (uc *ProcessPayment) Execute(ctx context.Context, msg Message) error {
 	if err := json.Unmarshal(msg.Body, &ev); err != nil || ev.PaymentID == "" {
 		return fmt.Errorf("%w: bad body %q", ErrUnprocessable, truncate(msg.Body, 100))
 	}
-	p, err := uc.repo.Get(ctx, ev.PaymentID)
+	p, err := uc.repo.GetByID(ctx, ev.PaymentID)
 	if errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("%w: payment %s not found", ErrUnprocessable, ev.PaymentID)
 	}
