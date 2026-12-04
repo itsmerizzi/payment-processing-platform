@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,9 +32,9 @@ func main() {
 }
 
 func run() error {
-	secret := os.Getenv("WEBHOOK_SECRET")
-	if secret == "" {
-		return errors.New("WEBHOOK_SECRET is required")
+	secrets, err := parseSecrets(os.Getenv("WEBHOOK_SECRETS"))
+	if err != nil {
+		return err
 	}
 	tolerance, err := config.Duration("WEBHOOK_TOLERANCE", 5*time.Minute)
 	if err != nil {
@@ -46,7 +47,7 @@ func run() error {
 		}
 	}
 
-	r := &receiver{secret: secret, tolerance: tolerance, failFirst: failFirst, seen: map[string]*event{}}
+	r := &receiver{secrets: secrets, tolerance: tolerance, failFirst: failFirst, seen: map[string]*event{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhooks", r.handle)
 	mux.HandleFunc("GET /events", r.events)
@@ -70,6 +71,7 @@ func run() error {
 
 type event struct {
 	ID        string `json:"id"`
+	Merchant  string `json:"merchant"` // label of the secret that verified the signature
 	Type      string `json:"type"`
 	PaymentID string `json:"payment_id"`
 	Status    string `json:"status"`
@@ -94,7 +96,7 @@ func (rc *receiver) events(w http.ResponseWriter, req *http.Request) {
 }
 
 type receiver struct {
-	secret    string
+	secrets   []labeledSecret
 	tolerance time.Duration
 	failFirst int
 
@@ -109,7 +111,8 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	id := req.Header.Get(webhook.HeaderID)
-	if err := webhook.Verify(rc.secret, req.Header.Get(webhook.HeaderTimestamp), req.Header.Get(webhook.HeaderSignature), body, time.Now(), rc.tolerance); err != nil {
+	merchant, err := rc.verify(req, body)
+	if err != nil {
 		slog.Warn("webhook rejected", "event_id", id, "reason", err)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
@@ -126,7 +129,7 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 	rc.mu.Lock()
 	e := rc.seen[id]
 	if e == nil {
-		e = &event{ID: id, Type: ev.Type, PaymentID: ev.Data.PaymentID, Status: ev.Data.Status}
+		e = &event{ID: id, Merchant: merchant, Type: ev.Type, PaymentID: ev.Data.PaymentID, Status: ev.Data.Status}
 		rc.seen[id] = e
 	}
 	e.Requests++
@@ -136,7 +139,7 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 	}
 	rc.mu.Unlock()
 
-	log := slog.With("event_id", id, "type", ev.Type, "payment_id", ev.Data.PaymentID, "attempt", attempt, "signature", "valid")
+	log := slog.With("event_id", id, "type", ev.Type, "payment_id", ev.Data.PaymentID, "attempt", attempt, "signature", "valid", "merchant", merchant)
 	switch {
 	case fail:
 		log.Warn("webhook received, failing on purpose")
@@ -148,4 +151,38 @@ func (rc *receiver) handle(w http.ResponseWriter, req *http.Request) {
 		log.Info("webhook accepted")
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+// labeledSecret is the webhook secret of one merchant, named so the tests and
+// the logs can tell which merchant a delivery was signed for.
+type labeledSecret struct{ label, secret string }
+
+// parseSecrets reads "label=secret,label=secret".
+func parseSecrets(s string) ([]labeledSecret, error) {
+	var out []labeledSecret
+	for _, part := range strings.Split(s, ",") {
+		label, secret, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok || label == "" || secret == "" {
+			return nil, errors.New("WEBHOOK_SECRETS is required, as label=secret[,label=secret...]")
+		}
+		out = append(out, labeledSecret{label, secret})
+	}
+	return out, nil
+}
+
+// verify tries each secret; the first that validates the signature names the
+// merchant. A bad timestamp (stale) is final: it is not retried with another secret.
+func (rc *receiver) verify(req *http.Request, body []byte) (string, error) {
+	var last error
+	for _, s := range rc.secrets {
+		err := webhook.Verify(s.secret, req.Header.Get(webhook.HeaderTimestamp), req.Header.Get(webhook.HeaderSignature), body, time.Now(), rc.tolerance)
+		if err == nil {
+			return s.label, nil
+		}
+		if !errors.Is(err, webhook.ErrBadSignature) {
+			return "", err
+		}
+		last = err
+	}
+	return "", last
 }
