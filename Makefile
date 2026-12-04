@@ -19,7 +19,13 @@ E2E_PROJECT := ppp-e2e
 E2E := API_PORT=18080 POSTGRES_PORT=15433 SQS_PORT=19324 WEBHOOK_SECRETS=a=e2e-secret-a,b=e2e-secret-b WORKER_BACKOFF_BASE=200ms WORKER_BACKOFF_MAX=1s \
 	docker compose -p $(E2E_PROJECT)
 
-.PHONY: merchant key revoke-key test test-integration test-e2e fmt fmt-check vet lint tidy dlq up up-observability down
+# Load test (k6 in Docker) against its own compose project, `ppp-load`, on other
+# host ports and with its own Postgres volume: it runs next to `make up` without
+# touching its containers or data, and is removed at the end.
+#   make loadtest [SCENARIO=constant|ramp|mixed|idempotency] [RATE=20] [DURATION=60] [WORKERS=1] [PROVIDER_LATENCY=200ms]
+K6_IMAGE := grafana/k6:1.4.0
+
+.PHONY: loadtest merchant key revoke-key test test-integration test-e2e fmt fmt-check vet lint tidy dlq up up-observability down
 
 # Unit tests with the race detector; the per-package coverage is printed.
 test:
@@ -52,6 +58,9 @@ test-e2e:
 		-e API_URL=http://api:8080 -e RECEIVER_URL=http://webhook-receiver:9000 \
 		$(GO_IMAGE) go test -tags e2e -count=1 -v ./tests/e2e/...; \
 	rc=$$?; [ $$rc -eq 0 ] || $(E2E) logs --no-color --tail=100; $(E2E) down -v; exit $$rc
+
+loadtest:
+	K6_IMAGE=$(K6_IMAGE) ./loadtest/run.sh
 
 fmt:
 	$(GO) gofmt -l -w .
