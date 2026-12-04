@@ -4,7 +4,7 @@
 
 Plataforma **simulada** de processamento de pagamentos em Go (API, workers, PostgreSQL, SQS, Outbox, webhooks), construída por etapas para estudo. O plano completo está em [`docs/plano.md`](docs/plano.md); decisões em [`docs/decisions`](docs/decisions).
 
-Estado atual: etapa 6 — qualidade: testes isolados e end-to-end, logs JSON, métricas Prometheus e health checks (sobre os webhooks da etapa 5, retentativas/DLQ e CI da etapa 4, e o Outbox, a fila e o Payment Worker da etapa 3).
+Estado atual: etapa 7 — lojistas (merchants) e chaves de API: cada requisição se autentica e tudo é isolado por lojista (sobre a qualidade da etapa 6: testes isolados e end-to-end, logs JSON, métricas Prometheus e health checks; os webhooks da etapa 5, retentativas/DLQ e CI da etapa 4, e o Outbox, a fila e o Payment Worker da etapa 3).
 
 ## Requisitos
 
@@ -15,11 +15,14 @@ Apenas Docker (com Compose) e `make`. Go não precisa estar instalado: tudo roda
 ```sh
 make test              # testes unitários com -race e cobertura por pacote
 make test-integration  # testes do repositório, do outbox e da fila: banco payments_test próprio (recriado a cada execução) + ElasticMQ do compose
-make test-e2e          # sobe o compose (projeto ppp-e2e, outras portas), cria pagamentos por HTTP, confere estado e webhook, derruba
+make test-e2e          # sobe o compose (projeto ppp-e2e, outras portas), cria dois lojistas, cria pagamentos por HTTP, confere estado, isolamento e o webhook de cada lojista, derruba
 make fmt               # gofmt (reescreve os arquivos)
 make fmt-check         # falha se o gofmt mudaria algo (usado na CI)
 make vet               # go vet
 make lint              # golangci-lint (versão fixada no Makefile, config em .golangci.yml)
+make merchant NAME=loja1 # cria um lojista e a primeira chave de API (veja "Lojistas e chaves de API")
+make key MERCHANT=<id> # emite outra chave para o lojista
+make revoke-key KEY=<id ou prefixo> # revoga uma chave
 make dlq               # quantas mensagens há na DLQ e o que são
 make up                # constrói e sobe Postgres, migrations, ElasticMQ, API, outbox, worker, webhook-dispatcher e webhook-receiver
 make up-observability  # o mesmo, mais o Prometheus em http://localhost:9090
@@ -27,6 +30,28 @@ make down              # derruba tudo, inclusive o Prometheus (o volume com os d
 ```
 
 A API fica em `http://localhost:8080` e o Postgres em `localhost:5433` (usuário/senha/banco `payments` por padrão; sobrescreva com `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `API_PORT`). As migrations em `migrations/` rodam sozinhas no `make up` (imagem `migrate/migrate`).
+
+## Lojistas e chaves de API
+
+Todo pagamento pertence a um lojista e toda chamada a `/payments*` traz `Authorization: Bearer <chave>`. Sem o header, com formato errado, chave desconhecida ou revogada: `401` com o JSON de erro padrão (`unauthorized`). `/healthz`, `/readyz` e `/metrics` não pedem chave. Consultar o pagamento de outro lojista devolve `404`, igual a um id que não existe. A `Idempotency-Key` vale por lojista: dois lojistas podem usar a mesma. Detalhes em [ADR 0007](docs/decisions/0007-merchants-e-autenticacao.md).
+
+Não há endpoint de administração: lojistas e chaves são criados pelo binário `cmd/admin` (na mesma imagem), com a stack no ar (`make up`). A chave e o segredo de webhook aparecem **uma única vez**; o banco guarda só o hash da chave.
+
+```sh
+make merchant NAME=loja1
+# merchant_id: 01a2...      key_id: 01a2...
+# api_key: ppp_sk_...       webhook_secret: whsec_...
+
+export API_KEY=ppp_sk_...                       # a chave impressa acima
+curl -s localhost:8080/payments/<id> -H "Authorization: Bearer $API_KEY"
+
+make key MERCHANT=<merchant_id>                 # outra chave para o mesmo lojista
+make revoke-key KEY=<key_id ou prefixo>         # revoga (o prefixo `ppp_sk_xxxxxxxx` aparece nos logs)
+```
+
+Só para desenvolvimento, `WEBHOOK_SECRET=<segredo> make merchant NAME=loja1` fixa um segredo de webhook conhecido, em vez de um aleatório. Com `WEBHOOK_SECRET=dev-webhook-secret` o `webhook-receiver` do compose aceita os webhooks desse lojista.
+
+Volumes de desenvolvimento antigos: a migration 6 cria o lojista `legacy` e passa para ele os pagamentos já existentes (ele não tem chave; use `docker compose exec postgres psql -U payments -c "select id from merchants where name = 'legacy'"` e `make key MERCHANT=<id>` se precisar lê-los pela API).
 
 ## API
 
@@ -36,23 +61,26 @@ A API fica em `http://localhost:8080` e o Postgres em `localhost:5433` (usuário
 # Criar pagamento (Idempotency-Key obrigatória) -> 201
 curl -i -X POST localhost:8080/payments \
   -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $API_KEY" \
   -H 'Idempotency-Key: pedido-123' \
   -d '{"amount": 1500, "currency": "BRL"}'
 
 # Mesma chave e mesmo corpo -> 200, mesmo pagamento
 curl -i -X POST localhost:8080/payments \
   -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $API_KEY" \
   -H 'Idempotency-Key: pedido-123' \
   -d '{"amount": 1500, "currency": "BRL"}'
 
 # Mesma chave e corpo diferente -> 422 idempotency_conflict
 curl -i -X POST localhost:8080/payments \
   -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $API_KEY" \
   -H 'Idempotency-Key: pedido-123' \
   -d '{"amount": 999, "currency": "BRL"}'
 
 # Consultar -> 200 (404 se não existir, 400 se o id não for UUID)
-curl -i localhost:8080/payments/<id>
+curl -i localhost:8080/payments/<id> -H "Authorization: Bearer $API_KEY"
 ```
 
 Veja [ADR 0002](docs/decisions/0002-idempotencia-na-api.md) para as regras de idempotência.
@@ -96,10 +124,10 @@ O resultado depende dos centavos do valor (`amount` é em centavos):
 make up
 
 curl -s -X POST localhost:8080/payments \
-  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $API_KEY" -H 'Idempotency-Key: demo-1' \
   -d '{"amount": 1000, "currency": "BRL"}'          # status PENDING
 
-curl -s localhost:8080/payments/<id>                 # poucos segundos depois: APPROVED
+curl -s localhost:8080/payments/<id> -H "Authorization: Bearer $API_KEY"   # poucos segundos depois: APPROVED
 
 docker compose logs -f outbox worker                 # publicação e processamento
 ```
@@ -143,7 +171,7 @@ Cada tentativa traz três headers:
 |---|---|
 | `Webhook-Id` | id do evento, **o mesmo em todas as tentativas** |
 | `Webhook-Timestamp` | segundos Unix do envio (muda a cada tentativa) |
-| `Webhook-Signature` | `v1=` + hex(HMAC-SHA256(`WEBHOOK_SECRET`, `<timestamp>.<corpo cru>`)) |
+| `Webhook-Signature` | `v1=` + hex(HMAC-SHA256(segredo de webhook do lojista, `<timestamp>.<corpo cru>`)) |
 
 1. Calcule o HMAC sobre o corpo **cru** (os bytes recebidos, antes de interpretar o JSON) e compare em tempo constante.
 2. Rejeite se `Webhook-Timestamp` estiver a mais de alguns minutos (ex.: 5) do relógio local, nos dois sentidos: protege contra replay, pois o timestamp faz parte do que foi assinado.
@@ -153,20 +181,20 @@ Cada tentativa traz três headers:
 Para conferir à mão (`$TS`, `$SIG` e `$BODY` vindos de uma entrega):
 
 ```sh
-printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET"   # deve ser igual ao que vem depois de "v1="
+printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SEGREDO_DO_LOJISTA"   # deve ser igual ao que vem depois de "v1="
 ```
 
 Em Go, [`webhook.Verify`](internal/infrastructure/webhook/signature.go) faz os passos 1 e 2.
 
 ### Receptor de teste
 
-O compose sobe `webhook-receiver` (`cmd/webhook-receiver`, porta 9000 só na rede do compose): valida a assinatura, loga `event_id`, `type` e o número da tentativa, e ignora duplicatas. `GET /events?payment_id=<id>` lista os eventos aceitos (usado pelo teste end-to-end). Segredo padrão de dev: `dev-webhook-secret`.
+O compose sobe `webhook-receiver` (`cmd/webhook-receiver`, porta 9000 só na rede do compose): valida a assinatura, loga `event_id`, `type` e o número da tentativa, e ignora duplicatas. `GET /events?payment_id=<id>` lista os eventos aceitos (usado pelo teste end-to-end). Ele confere a assinatura com os segredos de `WEBHOOK_SECRETS` (`rótulo=segredo`, um por lojista; padrão do compose: `dev=dev-webhook-secret`, o que `WEBHOOK_SECRET=dev-webhook-secret make merchant NAME=loja1` usa), tenta um por um e registra o rótulo do que validou (`merchant` em `/events`); assinatura que nenhum valida é `401`.
 
 ```sh
 make up
 
 curl -s -X POST localhost:8080/payments \
-  -H 'Content-Type: application/json' -H 'Idempotency-Key: webhook-demo-1' \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $API_KEY" -H 'Idempotency-Key: webhook-demo-1' \
   -d '{"amount": 1000, "currency": "BRL", "callback_url": "http://webhook-receiver:9000/webhooks"}'
 
 docker compose logs webhook-dispatcher webhook-receiver     # `payment.approved ... signature=valid`
@@ -263,7 +291,7 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `WORKER_MAX_ATTEMPTS` | worker | `5` (deve ser menor que o `maxReceiveCount` da fila) |
 | `WORKER_BACKOFF_BASE`, `WORKER_BACKOFF_MAX` | worker | `1s`, `30s` |
 | `PROVIDER_LATENCY` | worker | `0s` (ex.: `500ms`) |
-| `WEBHOOK_SECRET` | webhook-dispatcher, webhook-receiver | obrigatória; `dev-webhook-secret` no compose |
+| `WEBHOOK_SECRETS` | webhook-receiver | obrigatória, `rótulo=segredo[,rótulo=segredo...]`; `dev=dev-webhook-secret` no compose (o dispatcher não tem mais segredo: usa o de cada lojista) |
 | `WEBHOOK_POLL_INTERVAL` | webhook-dispatcher | `1s` (`500ms` no compose) |
 | `WEBHOOK_BATCH_SIZE` | webhook-dispatcher | `10` |
 | `WEBHOOK_MAX_ATTEMPTS` | webhook-dispatcher | `8` |
