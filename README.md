@@ -289,6 +289,7 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `PROMETHEUS_PORT` | compose (profile `observability`) | `9090` |
 | `SQS_DLQ_NAME` | worker | `payments-dlq` |
 | `WORKER_MAX_ATTEMPTS` | worker | `5` (deve ser menor que o `maxReceiveCount` da fila) |
+| `WORKER_CONCURRENCY` | worker | `1` (laços de recebimento em paralelo por processo) |
 | `WORKER_BACKOFF_BASE`, `WORKER_BACKOFF_MAX` | worker | `1s`, `30s` |
 | `PROVIDER_LATENCY` | worker | `0s` (ex.: `500ms`) |
 | `WEBHOOK_SECRETS` | webhook-receiver | obrigatória, `rótulo=segredo[,rótulo=segredo...]`; `dev=dev-webhook-secret` no compose (o dispatcher não tem mais segredo: usa o de cada lojista) |
