@@ -279,7 +279,7 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `SQS_ENDPOINT` | outbox, worker | `http://elasticmq:9324` no compose; vazio usa a SQS real |
 | `SQS_QUEUE_NAME` | outbox, worker | `payments` |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | outbox, worker | `us-east-1`, `dev`, `dev` (credenciais falsas de dev) |
-| `OUTBOX_POLL_INTERVAL` | outbox | `1s` |
+| `OUTBOX_POLL_INTERVAL` | outbox | `1s` (`200ms` no compose: a latência ponta a ponta p95 caiu de 2,3 s para 0,5 s, ver [relatório de desempenho](docs/performance/0001-linha-de-base.md)) |
 | `OUTBOX_BATCH_SIZE` | outbox | `10` |
 | `OUTBOX_BACKOFF_BASE`, `OUTBOX_BACKOFF_MAX` | outbox | `1s`, `30s` |
 | `OUTBOX_RETENTION` | outbox | `168h` (7 dias); `0` não apaga nada |

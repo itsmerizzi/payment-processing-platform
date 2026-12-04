@@ -74,7 +74,7 @@ services:
     command: ["outbox"]
     environment:
       <<: *app-env
-      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-1s}
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-200ms}
       OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-10}
       OUTBOX_BACKOFF_BASE: ${OUTBOX_BACKOFF_BASE:-1s}
       OUTBOX_BACKOFF_MAX: ${OUTBOX_BACKOFF_MAX:-30s}
