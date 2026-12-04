@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -43,6 +44,10 @@ func run() error {
 		return err
 	}
 
+	concurrency, err := config.Int("WORKER_CONCURRENCY", 1)
+	if err != nil {
+		return err
+	}
 	backoffBase, err := config.Duration("WORKER_BACKOFF_BASE", time.Second)
 	if err != nil {
 		return err
@@ -93,8 +98,24 @@ func run() error {
 	uc := application.NewProcessPayment(postgres.NewRepository(pool), provider.Simulator{Latency: latency}, system.UUIDv7{}, system.Clock{}, maxAttempts).WithMetrics(metrics)
 	consumer := application.NewConsumer(uc, q, application.Backoff{Base: backoffBase, Max: backoffMax}, slog.Default()).WithMetrics(metrics)
 	slog.Info("worker started", "max_attempts", maxAttempts, "queue_max_receive_count", maxReceive,
-		"backoff_base", backoffBase, "backoff_max", backoffMax, "provider_latency", latency)
+		"backoff_base", backoffBase, "backoff_max", backoffMax, "provider_latency", latency, "concurrency", concurrency)
 
+	// Each loop handles its own batch one message at a time, so a message's
+	// time in flight is the same as with a single loop (visibility timeout).
+	var wg sync.WaitGroup
+	for range concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			receiveLoop(ctx, q, consumer)
+		}()
+	}
+	wg.Wait()
+	slog.Info("shutting down")
+	return nil
+}
+
+func receiveLoop(ctx context.Context, q *queue.SQS, consumer *application.Consumer) {
 	for ctx.Err() == nil {
 		msgs, err := q.Receive(ctx, 10, 10)
 		if err != nil {
@@ -115,6 +136,4 @@ func run() error {
 			consumer.Handle(context.WithoutCancel(ctx), m)
 		}
 	}
-	slog.Info("shutting down")
-	return nil
 }
