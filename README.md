@@ -268,6 +268,29 @@ increase(idempotency_conflicts_total[1h])                                       
 
 O outbox publisher apaga, a cada `OUTBOX_CLEANUP_INTERVAL`, os eventos já publicados há mais de `OUTBOX_RETENTION` (7 dias; `0` desliga), em lotes de 100. Eventos pendentes nunca são apagados.
 
+## Teste de carga
+
+Scripts [k6](https://k6.io) em [`loadtest/`](loadtest/) (imagem `grafana/k6` fixada no Makefile; nada é instalado no host). `make loadtest` sobe um projeto compose próprio (`ppp-load`: outras portas, volume de Postgres próprio, com Prometheus), cria um lojista, roda o k6 amostrando fila, outbox, conexões do Postgres e `docker stats`, espera o backlog esvaziar e derruba tudo (`down -v`). O ambiente do `make up` não é tocado. Resultados em `.tmp/loadtest/<nome>/` (ignorado pelo git). A chave de API do lojista é gerada a cada execução e passada ao k6 por variável de ambiente; não é gravada em arquivo.
+
+```sh
+make loadtest                                              # constant, 20 req/s por 60 s, 1 worker, provedor com 200 ms
+make loadtest SCENARIO=ramp RATE=40 DURATION=100           # rampa de 0,25x a 2x RATE
+make loadtest SCENARIO=mixed RATE=100 WORKERS=2 WORKER_CONCURRENCY=20
+make loadtest SCENARIO=idempotency RATE=100
+```
+
+| Variável | Padrão | O que faz |
+|---|---|---|
+| `SCENARIO` | `constant` | `constant`, `ramp` (0,25x a 2x `RATE`), `mixed` (70% criação, 30% consulta), `idempotency` (poucas chaves, quase tudo repetição) |
+| `RATE` | `20` | requisições por segundo do cenário (a sonda ponta a ponta soma `PROBE_RATE`) |
+| `DURATION` | `60` | duração em segundos (o k6 só termina quando a sonda vê seus pagamentos finalizados) |
+| `WORKERS` | `1` | réplicas do worker (`--scale worker=N`) |
+| `PROVIDER_LATENCY` | `200ms` | latência do provedor simulado |
+| `WORKER_CONCURRENCY`, `OUTBOX_POLL_INTERVAL`, `OUTBOX_BATCH_SIZE`, `WEBHOOK_BATCH_SIZE`... | os do compose | repassados ao compose |
+| `MAX_VUS`, `PROBE_RATE`, `P95_MS`, `E2E_P95_S`, `NAME` | `200`, `1`, `500`, `10`, automático | VUs máximas do k6, sonda (por segundo), limiares de p95 da criação (ms) e do tempo até o estado final (s), nome da pasta de resultados |
+
+Cada criação usa uma `Idempotency-Key` única e envia `callback_url` para o `webhook-receiver` do compose (o fluxo de webhook também é exercitado). Os limiares do k6 (taxa de erro < 1%, p95 de criação, nenhuma iteração descartada, p95 e nenhum timeout da sonda) fazem o comando sair com erro quando estouram. Números, gargalos e recomendações: [relatório de desempenho](docs/performance/0001-linha-de-base.md).
+
 ## CI
 
 O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e pushes na `main`, com os mesmos alvos do Makefile, em jobs separados: formatação, vet e `make lint`; testes unitários com `-race` (a cobertura por pacote vai para o resumo do job); testes de integração (Postgres e ElasticMQ via compose); e o teste end-to-end (`make test-e2e`).
@@ -279,7 +302,7 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `SQS_ENDPOINT` | outbox, worker | `http://elasticmq:9324` no compose; vazio usa a SQS real |
 | `SQS_QUEUE_NAME` | outbox, worker | `payments` |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | outbox, worker | `us-east-1`, `dev`, `dev` (credenciais falsas de dev) |
-| `OUTBOX_POLL_INTERVAL` | outbox | `1s` |
+| `OUTBOX_POLL_INTERVAL` | outbox | `1s` (`200ms` no compose: a latência ponta a ponta p95 caiu de 2,3 s para 0,5 s, ver [relatório de desempenho](docs/performance/0001-linha-de-base.md)) |
 | `OUTBOX_BATCH_SIZE` | outbox | `10` |
 | `OUTBOX_BACKOFF_BASE`, `OUTBOX_BACKOFF_MAX` | outbox | `1s`, `30s` |
 | `OUTBOX_RETENTION` | outbox | `168h` (7 dias); `0` não apaga nada |
@@ -289,6 +312,7 @@ O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em PRs e 
 | `PROMETHEUS_PORT` | compose (profile `observability`) | `9090` |
 | `SQS_DLQ_NAME` | worker | `payments-dlq` |
 | `WORKER_MAX_ATTEMPTS` | worker | `5` (deve ser menor que o `maxReceiveCount` da fila) |
+| `WORKER_CONCURRENCY` | worker | `1` (laços de recebimento em paralelo por processo) |
 | `WORKER_BACKOFF_BASE`, `WORKER_BACKOFF_MAX` | worker | `1s`, `30s` |
 | `PROVIDER_LATENCY` | worker | `0s` (ex.: `500ms`) |
 | `WEBHOOK_SECRETS` | webhook-receiver | obrigatória, `rótulo=segredo[,rótulo=segredo...]`; `dev=dev-webhook-secret` no compose (o dispatcher não tem mais segredo: usa o de cada lojista) |
